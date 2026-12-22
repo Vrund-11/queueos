@@ -7,6 +7,7 @@ import { loadDotEnvFile, loadEnv } from '../index.js';
 const BASE_DEV_ENV: Record<string, string> = {
   NODE_ENV: 'development',
   APP_ORIGIN: 'http://localhost:5173',
+  WEB_ORIGIN: 'http://localhost:5173',
   DATABASE_URL: 'postgres://queueos:queueos_dev@127.0.0.1:5432/queueos',
   REDIS_URL: 'redis://127.0.0.1:6379',
   JWT_ACCESS_SECRET: 'dev-only-change-me-32-chars-minimum',
@@ -18,6 +19,7 @@ const BASE_DEV_ENV: Record<string, string> = {
 const PROD_VALID_ENV: Record<string, string> = {
   NODE_ENV: 'production',
   APP_ORIGIN: 'https://queueos.example.com',
+  WEB_ORIGIN: 'https://queueos.example.com',
   DATABASE_URL: 'postgres://queueos:sTr0ngPr0dP@ssw0rd!@db.internal:5432/queueos',
   REDIS_URL: 'rediss://redis.internal:6379',
   JWT_ACCESS_SECRET: '9c6c4a8f1b2e7d40a31f8e5b6c9d0a1234567890abcdef',
