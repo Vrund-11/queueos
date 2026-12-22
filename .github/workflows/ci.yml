@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: queueos
+          POSTGRES_PASSWORD: queueos_dev
+          POSTGRES_DB: queueos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U queueos -d queueos"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      NODE_ENV: test
+      API_PORT: 4000
+      API_HOST: 0.0.0.0
+      APP_ORIGIN: http://localhost:5173
+      WEB_ORIGIN: http://localhost:5173
+      DATABASE_URL: postgres://queueos:queueos_dev@127.0.0.1:5432/queueos
+      REDIS_URL: redis://127.0.0.1:6379
+      JWT_ACCESS_SECRET: dev-only-change-me-32-chars-minimum
+      JWT_ACCESS_TTL: 15m
+      REFRESH_TOKEN_TTL_DAYS: 7
+      PUBLIC_TOKEN_HMAC_SECRET: dev-only-pepper-change-me-32-chars
+      COOKIE_SECURE: "false"
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: 1025
+      SMTP_FROM: noreply@queueos.local
+      SEED_DEMO_PASSWORD: QueueDev123!
+      LOG_LEVEL: warn
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages and apps
+        run: pnpm build
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Run database migrations
+        run: pnpm db:migrate
+
+      - name: Seed database (idempotency pass 1)
+        run: pnpm db:seed
+
+      - name: Seed database (idempotency pass 2)
+        run: pnpm db:seed
+
+      - name: Run tests
+        run: pnpm test

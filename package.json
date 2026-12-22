@@ -1,0 +1,29 @@
+{
+  "name": "queueos",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=12.0.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --filter \"./packages/*\" run build && pnpm -r --filter \"./apps/*\" run build",
+    "typecheck": "pnpm -r run typecheck",
+    "lint": "pnpm -r run lint",
+    "test": "pnpm -r run test",
+    "dev:api": "pnpm --filter @queueos/api dev",
+    "dev:worker": "pnpm --filter @queueos/worker dev",
+    "dev:web": "pnpm --filter @queueos/web dev",
+    "db:generate": "pnpm --filter @queueos/api db:generate",
+    "db:migrate": "pnpm --filter @queueos/api db:migrate",
+    "db:seed": "pnpm --filter @queueos/api db:seed",
+    "infra:up": "docker compose -f infra/docker-compose.yml up -d",
+    "infra:down": "docker compose -f infra/docker-compose.yml down"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.25.1",
+    "eslint": "^9.25.1",
+    "typescript-eslint": "^8.31.1"
+  }
+}
