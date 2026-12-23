@@ -26,8 +26,10 @@ test.describe('QueueOS Live Full-Stack E2E Workflow', () => {
     const bookName = `Asha E2E ${uniq}`;
     const walkInName = `Ravi Walkin E2E ${uniq}`;
 
-    // 1. Public appointment booking on North Clinic
+    // 1. Public appointment booking on North Clinic (Sunrise Demo)
     await page.goto(`${baseURL}/book`, { waitUntil: 'domcontentloaded' });
+    const bookNorthVal = await page.locator('#book-branch option', { hasText: 'North Clinic' }).getAttribute('value');
+    if (bookNorthVal) await page.locator('#book-branch').selectOption(bookNorthVal);
     await page.locator('#book-date').fill(nextWeekdayIsoDate());
     const slotBtn = page.locator('button[aria-pressed]:not([disabled])').first();
     await expect(slotBtn).toBeVisible({ timeout: 15_000 });
@@ -37,8 +39,10 @@ test.describe('QueueOS Live Full-Stack E2E Workflow', () => {
     await page.getByRole('button', { name: 'Confirm Appointment' }).click();
     await expect(page.getByText('Confirmation Code', { exact: true })).toBeVisible({ timeout: 10_000 });
 
-    // 2. Public walk-in queue join -> opaque zero-PII tracker -> live display board
+    // 2. Public walk-in queue join (North Clinic) -> opaque zero-PII tracker -> live display board
     await page.goto(`${baseURL}/join`, { waitUntil: 'domcontentloaded' });
+    const joinNorthVal = await page.locator('#join-branch option', { hasText: 'North Clinic' }).getAttribute('value');
+    if (joinNorthVal) await page.locator('#join-branch').selectOption(joinNorthVal);
     await page.locator('#join-name').fill(walkInName);
     await page.locator('#join-contact').fill(`ravi.${uniq}@queueos.example`);
     await page.getByRole('button', { name: 'Get Queue Token' }).click();
