@@ -74,6 +74,7 @@ const NOTIFICATION_EVENT_TYPES = new Set([
   'token.cancelled',
   'token.transferred',
   'queue.upcoming_turn',
+  'membership.invited',
 ]);
 
 /**
@@ -110,6 +111,7 @@ export function routeOutboxEvent(
   const queueSessionId = getString(payload, 'queueSessionId');
   const userId = getString(payload, 'userId') ?? null;
   const customerId = getString(payload, 'customerId') ?? null;
+  const recipientEmail = getString(payload, 'email') ?? null;
 
   const plan: OutboxDispatchPlan = {
     reminders: [],
@@ -141,7 +143,7 @@ export function routeOutboxEvent(
   if (
     payload.notify !== false &&
     NOTIFICATION_EVENT_TYPES.has(event.event_type) &&
-    (userId !== null || customerId !== null)
+    (userId !== null || customerId !== null || recipientEmail !== null)
   ) {
     plan.notification = {
       jobId: event.id,

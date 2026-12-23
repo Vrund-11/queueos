@@ -193,6 +193,24 @@ export function buildNotificationCopy(input: {
         sendInApp: true,
       };
 
+    case 'membership.invited': {
+      const role = strField(payload, 'role', 'staff');
+      const acceptUrl = strField(payload, 'acceptUrl');
+      const orgName = strField(payload, 'organisationName', 'QueueOS');
+      return {
+        templateKey: 'membership.invited',
+        subject: `Staff Invitation to ${orgName}`,
+        body: [
+          `You have been invited to join ${orgName} as ${role}.`,
+          acceptUrl ? `Accept your invitation: ${acceptUrl}` : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+        sendEmail: true,
+        sendInApp: false,
+      };
+    }
+
     default:
       return {
         templateKey,
@@ -227,6 +245,7 @@ export async function resolveNotificationRecipient(
     organisationId: string;
     userId?: string | null;
     customerId?: string | null;
+    email?: string | null;
   },
 ): Promise<RecipientResolution> {
   const orgRes = await pool.query<{ status: string; deleted_at: Date | null }>(
@@ -321,6 +340,17 @@ export async function resolveNotificationRecipient(
     }
 
     resolvedEmail = resolvedEmail ?? extractEmail(user.email);
+  } else if (!params.customerId && params.email) {
+    resolvedEmail = extractEmail(params.email);
+    if (!resolvedEmail) {
+      return {
+        active: false,
+        reason: 'invalid_email',
+        userId: null,
+        customerId: null,
+        email: null,
+      };
+    }
   }
 
   return {
@@ -355,8 +385,10 @@ export async function processNotificationJob(
   const payloadCustomerId =
     data.customerId ??
     (typeof data.payload.customerId === 'string' ? data.payload.customerId : null);
+  const payloadEmail =
+    typeof data.payload.email === 'string' ? data.payload.email : null;
 
-  if (!payloadUserId && !payloadCustomerId) {
+  if (!payloadUserId && !payloadCustomerId && !payloadEmail) {
     return {
       skipped: true,
       reason: 'no_recipient',
@@ -369,6 +401,7 @@ export async function processNotificationJob(
     organisationId: data.organisationId,
     userId: payloadUserId,
     customerId: payloadCustomerId,
+    email: payloadEmail,
   });
 
   if (!recipient.active) {

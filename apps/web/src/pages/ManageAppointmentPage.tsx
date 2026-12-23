@@ -10,8 +10,6 @@ import { createIdempotencyKey } from '../lib/idempotency.js';
 export default function ManageAppointmentPage() {
   const { manageToken } = useParams<{ manageToken: string }>();
   const navigate = useNavigate();
-  const [branchId, setBranchId] = useState('');
-  const [serviceId, setServiceId] = useState('');
   const [date, setDate] = useState(() => todayIsoDate());
   const [selectedSlot, setSelectedSlot] = useState<AvailabilitySlot | null>(null);
   const [reason, setReason] = useState('');
@@ -21,27 +19,22 @@ export default function ManageAppointmentPage() {
   const cancelKeyRef = useRef(createIdempotencyKey('cn'));
   const rescheduleKeyRef = useRef(createIdempotencyKey('rs'));
 
-  const branchesQuery = useQuery({
-    queryKey: ['public-branches'],
-    queryFn: () => queueApi.listPublicBranches(),
+  const appointmentQuery = useQuery({
+    queryKey: ['public-manage-appointment', manageToken],
+    queryFn: () => queueApi.getPublicAppointment(manageToken!),
+    enabled: Boolean(manageToken),
+    retry: 1,
   });
 
-  const activeBranchId = branchId || branchesQuery.data?.[0]?.id || '';
-  const activeBranch = branchesQuery.data?.find((b) => b.id === activeBranchId) ?? null;
+  const activeBranchId = appointmentQuery.data?.branchId ?? '';
+  const activeServiceId = appointmentQuery.data?.serviceId ?? '';
+  const activeBranchTimezone = appointmentQuery.data?.branchTimezone;
 
   useEffect(() => {
-    if (activeBranch && !dateTouchedRef.current) {
-      setDate(todayIsoDate(activeBranch.timezone));
+    if (activeBranchTimezone && !dateTouchedRef.current) {
+      setDate(todayIsoDate(activeBranchTimezone));
     }
-  }, [activeBranch]);
-
-  const servicesQuery = useQuery({
-    queryKey: ['public-services', activeBranchId],
-    queryFn: () => queueApi.listPublicServices(activeBranchId),
-    enabled: Boolean(activeBranchId),
-  });
-
-  const activeServiceId = serviceId || servicesQuery.data?.[0]?.id || '';
+  }, [activeBranchTimezone]);
 
   const availabilityQuery = useQuery({
     queryKey: ['public-availability', activeBranchId, activeServiceId, date],
@@ -55,6 +48,7 @@ export default function ManageAppointmentPage() {
     onSuccess: () => {
       setResultMessage('Your appointment has been cancelled and the slot released.');
       cancelKeyRef.current = createIdempotencyKey('cn');
+      void appointmentQuery.refetch();
     },
   });
 
@@ -71,6 +65,7 @@ export default function ManageAppointmentPage() {
     onSuccess: (res) => {
       setResultMessage('Appointment rescheduled atomically to the new time slot.');
       rescheduleKeyRef.current = createIdempotencyKey('rs');
+      setSelectedSlot(null);
       const nextUrl = typeof res?.manageUrl === 'string' ? res.manageUrl : null;
       const nextToken = nextUrl?.split('/manage/').pop();
       if (nextToken) {
@@ -104,70 +99,69 @@ export default function ManageAppointmentPage() {
         </div>
       )}
 
-      {(cancelMutation.isError || rescheduleMutation.isError) && (
+      {(appointmentQuery.isError || cancelMutation.isError || rescheduleMutation.isError) && (
         <ErrorAlert
-          error={cancelMutation.error ?? rescheduleMutation.error}
+          error={appointmentQuery.error ?? cancelMutation.error ?? rescheduleMutation.error}
+          onRetry={appointmentQuery.isError ? () => void appointmentQuery.refetch() : undefined}
           className="mb-6"
         />
       )}
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-7">
-          <div className="flex items-center gap-2">
-            <CalendarClock className="h-5 w-5 text-[#0369A1]" aria-hidden="true" />
-            <h2 className="font-heading text-lg font-bold text-[#0F172A]">
-              Reschedule to New Slot
-            </h2>
-          </div>
+      {appointmentQuery.isLoading ? (
+        <SkeletonCard lines={4} />
+      ) : appointmentQuery.data ? (
+        <>
+          <section className="mb-6 rounded-xl border border-[#E0F0F8] bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-heading text-base font-bold text-[#0F172A]">
+                  {appointmentQuery.data.branchName} · {appointmentQuery.data.serviceName}
+                </div>
+                <div className="mt-1 text-xs text-[#475569]">
+                  {appointmentQuery.data.businessDate} ·{' '}
+                  {formatSlotTime(
+                    appointmentQuery.data.slotStartUtc,
+                    appointmentQuery.data.slotUtcOffset,
+                  ).timeLabel}{' '}
+                  ({appointmentQuery.data.branchTimezone} · UTC{appointmentQuery.data.slotUtcOffset})
+                </div>
+              </div>
+              <span className="rounded-full bg-[#EFF7FB] px-3 py-1 font-heading text-xs font-semibold uppercase text-[#0F172A]">
+                {appointmentQuery.data.status}
+              </span>
+            </div>
+          </section>
 
-          <div className="mt-4 grid gap-3 sm:grid-cols-3">
-            <select
-              aria-label="Branch"
-              value={activeBranchId}
-              onChange={(e) => {
-                setBranchId(e.target.value);
-                setSelectedSlot(null);
-                rescheduleKeyRef.current = createIdempotencyKey('rs');
-              }}
-              className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
-            >
-              {(branchesQuery.data ?? []).map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
+          <div className="grid gap-6 lg:grid-cols-12">
+            <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-7">
+              <div className="flex items-center gap-2">
+                <CalendarClock className="h-5 w-5 text-[#0369A1]" aria-hidden="true" />
+                <h2 className="font-heading text-lg font-bold text-[#0F172A]">
+                  Reschedule to New Slot
+                </h2>
+              </div>
 
-            <select
-              aria-label="Service"
-              value={activeServiceId}
-              onChange={(e) => {
-                setServiceId(e.target.value);
-                setSelectedSlot(null);
-                rescheduleKeyRef.current = createIdempotencyKey('rs');
-              }}
-              className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
-            >
-              {(servicesQuery.data ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-
-            <input
-              aria-label="New date"
-              type="date"
-              value={date}
-              onChange={(e) => {
-                dateTouchedRef.current = true;
-                setDate(e.target.value);
-                setSelectedSlot(null);
-                rescheduleKeyRef.current = createIdempotencyKey('rs');
-              }}
-              className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-heading text-sm tabular-nums"
-            />
-          </div>
+              <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                <div className="min-h-11 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A]">
+                  {appointmentQuery.data.branchName}
+                </div>
+                <div className="min-h-11 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A]">
+                  {appointmentQuery.data.serviceName}
+                </div>
+                <input
+                  aria-label="New date"
+                  type="date"
+                  min={todayIsoDate(activeBranchTimezone)}
+                  value={date}
+                  onChange={(e) => {
+                    dateTouchedRef.current = true;
+                    setDate(e.target.value);
+                    setSelectedSlot(null);
+                    rescheduleKeyRef.current = createIdempotencyKey('rs');
+                  }}
+                  className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-heading text-sm tabular-nums"
+                />
+              </div>
 
           <div className="mt-4">
             {availabilityQuery.isLoading ? (
@@ -226,7 +220,11 @@ export default function ManageAppointmentPage() {
 
           <button
             type="button"
-            disabled={!selectedSlot || rescheduleMutation.isPending}
+            disabled={
+              appointmentQuery.data.status !== 'booked' ||
+              !selectedSlot ||
+              rescheduleMutation.isPending
+            }
             onClick={() => rescheduleMutation.mutate()}
             className="mt-4 inline-flex min-h-11 items-center rounded-lg bg-[#059669] px-5 py-2 text-sm font-semibold text-black hover:opacity-90 disabled:opacity-50"
           >
@@ -245,7 +243,7 @@ export default function ManageAppointmentPage() {
           </p>
           <button
             type="button"
-            disabled={cancelMutation.isPending}
+            disabled={appointmentQuery.data.status !== 'booked' || cancelMutation.isPending}
             onClick={() => cancelMutation.mutate()}
             className="mt-5 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-[#DC2626] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
           >
@@ -253,6 +251,8 @@ export default function ManageAppointmentPage() {
           </button>
         </section>
       </div>
+        </>
+      ) : null}
     </AppShell>
   );
 }

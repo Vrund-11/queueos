@@ -9,12 +9,14 @@ import {
   type AvailabilitySlot,
   type CreateAppointmentResponse,
 } from '../lib/api.js';
+import { useAuth } from '../lib/auth.js';
 import { formatSlotTime, todayIsoDate } from '../lib/format.js';
 import { createIdempotencyKey } from '../lib/idempotency.js';
 
 export default function BookPage() {
   const { branchId: routeBranchId } = useParams<{ branchId?: string }>();
   const navigate = useNavigate();
+  const { activeMembership } = useAuth();
 
   const [selectedBranchId, setSelectedBranchId] = useState<string>(routeBranchId ?? '');
   const [selectedServiceId, setSelectedServiceId] = useState<string>('');
@@ -87,6 +89,10 @@ export default function BookPage() {
       if (!selectedBranchId || !selectedServiceId || !selectedSlot) {
         throw new Error('Select branch, service, and time slot.');
       }
+      const isCrossOrg =
+        Boolean(selectedBranch?.organisationId) &&
+        Boolean(activeMembership?.organisationId) &&
+        selectedBranch?.organisationId !== activeMembership?.organisationId;
       return queueApi.createAppointment(
         {
           branchId: selectedBranchId,
@@ -99,6 +105,7 @@ export default function BookPage() {
           },
         },
         idempotencyKeyRef.current,
+        isCrossOrg,
       );
     },
     onSuccess: (res) => {
@@ -331,6 +338,7 @@ export default function BookPage() {
                   <input
                     id="book-date"
                     type="date"
+                    min={todayIsoDate(selectedBranch?.timezone)}
                     value={selectedDate}
                     onChange={(e) => {
                       dateTouchedRef.current = true;

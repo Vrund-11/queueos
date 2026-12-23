@@ -19,9 +19,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { ApiError } from '../lib/api.js';
+import { ApiError, queueApi } from '../lib/api.js';
 import { useAuth } from '../lib/auth.js';
 import { APPOINTMENT_STATUS_LABELS, TOKEN_STATUS_LABELS } from '../lib/format.js';
 import { canSeeNavItem, PRIMARY_NAV_ITEMS } from '../lib/navigation.js';
@@ -37,10 +38,38 @@ export function AppShell({
   subtitle?: string;
   actions?: ReactNode;
 }) {
-  const { user, memberships, activeMembership, activeRole, setActiveMembershipId, logout } =
-    useAuth();
+  const {
+    user,
+    memberships,
+    activeMembership,
+    activeRole,
+    platformInspectedOrgId,
+    setPlatformInspectedOrgId,
+    setActiveMembershipId,
+    logout,
+  } = useAuth();
+  const qc = useQueryClient();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const platformOrgsQuery = useQuery({
+    queryKey: ['platform-orgs'],
+    queryFn: () => queueApi.listPlatformOrganisations(),
+    enabled: Boolean(user?.isPlatformAdmin),
+  });
+
+  useEffect(() => {
+    if (
+      user?.isPlatformAdmin &&
+      !platformInspectedOrgId &&
+      platformOrgsQuery.data &&
+      platformOrgsQuery.data.length > 0
+    ) {
+      const firstActive =
+        platformOrgsQuery.data.find((o) => o.status === 'active') ?? platformOrgsQuery.data[0]!;
+      setPlatformInspectedOrgId(firstActive.id);
+    }
+  }, [user?.isPlatformAdmin, platformInspectedOrgId, platformOrgsQuery.data, setPlatformInspectedOrgId]);
 
   const visibleNav = PRIMARY_NAV_ITEMS.filter((item) =>
     canSeeNavItem(item, activeRole, Boolean(user?.isPlatformAdmin)),
@@ -100,13 +129,38 @@ export function AppShell({
           <div className="flex items-center gap-3">
             {user ? (
               <div className="hidden items-center gap-3 sm:flex">
-                {memberships.length > 1 && (
+                {user.isPlatformAdmin && (platformOrgsQuery.data?.length ?? 0) > 0 && (
+                  <label className="flex items-center gap-2 text-xs text-[#475569]">
+                    <span className="sr-only">Inspected tenant organisation</span>
+                    <select
+                      aria-label="Inspected tenant organisation"
+                      value={platformInspectedOrgId ?? ''}
+                      onChange={(e) => {
+                        setPlatformInspectedOrgId(e.target.value || null);
+                        void qc.invalidateQueries();
+                      }}
+                      className="rounded-lg border border-[#E0F0F8] bg-[#EFF7FB] px-2.5 py-1.5 text-xs font-medium text-[#0F172A]"
+                    >
+                      <option value="">Global (No Tenant)</option>
+                      {platformOrgsQuery.data!.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          Tenant: {o.name} ({o.status})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {!user.isPlatformAdmin && memberships.length > 1 && (
                   <label className="flex items-center gap-2 text-xs text-[#475569]">
                     <span className="sr-only">Active workspace</span>
                     <select
                       aria-label="Active workspace"
                       value={activeMembership?.id ?? ''}
-                      onChange={(e) => setActiveMembershipId(e.target.value)}
+                      onChange={(e) => {
+                        setActiveMembershipId(e.target.value);
+                        void qc.invalidateQueries();
+                      }}
                       className="rounded-lg border border-[#E0F0F8] bg-[#EFF7FB] px-2.5 py-1.5 text-xs font-medium text-[#0F172A]"
                     >
                       {memberships.map((m) => (

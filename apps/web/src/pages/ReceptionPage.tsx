@@ -65,11 +65,26 @@ export default function ReceptionPage() {
     enabled: Boolean(user),
   });
 
+  const isBranchLocked = Boolean(
+    activeMembership?.branchId &&
+      activeRole !== 'org_admin' &&
+      !user?.isPlatformAdmin,
+  );
+  const visibleBranches = useMemo(
+    () =>
+      isBranchLocked && activeMembership?.branchId
+        ? (branchesQuery.data ?? []).filter((b) => b.id === activeMembership.branchId)
+        : (branchesQuery.data ?? []),
+    [branchesQuery.data, isBranchLocked, activeMembership?.branchId],
+  );
+
   useEffect(() => {
-    if (!selectedBranchId && branchesQuery.data && branchesQuery.data.length > 0) {
-      setSelectedBranchId(activeMembership?.branchId ?? branchesQuery.data[0]!.id);
+    if (!selectedBranchId && visibleBranches.length > 0) {
+      setSelectedBranchId(activeMembership?.branchId ?? visibleBranches[0]!.id);
+    } else if (isBranchLocked && activeMembership?.branchId && selectedBranchId !== activeMembership.branchId) {
+      setSelectedBranchId(activeMembership.branchId);
     }
-  }, [branchesQuery.data, selectedBranchId, activeMembership?.branchId]);
+  }, [visibleBranches, selectedBranchId, isBranchLocked, activeMembership?.branchId]);
 
   const servicesQuery = useQuery({
     queryKey: ['public-services', selectedBranchId],
@@ -90,7 +105,6 @@ export default function ReceptionPage() {
     refetchInterval: 15_000,
   });
 
-  const primarySessionId = todayQuery.data?.sessions[0]?.queueSessionId ?? null;
   const streamUrls = useMemo(
     () =>
       (todayQuery.data?.sessions ?? []).map(
@@ -146,18 +160,55 @@ export default function ReceptionPage() {
   const checkInByCodeMut = useMutation({
     mutationFn: async () => {
       const code = checkInCode.trim().toUpperCase();
-      if (!code || !primarySessionId) {
-        throw new Error('Select a branch with an active queue session and enter confirmation code.');
+      if (!code || !selectedBranchId) {
+        throw new Error('Select a branch and enter confirmation code.');
       }
-      await queueApi.checkInQueueAppointment(
-        primarySessionId,
-        { confirmationCode: code },
-        createIdempotencyKey('cc'),
-      );
-      return code;
+      return queueApi.checkInPublicAppointment({
+        branchId: selectedBranchId,
+        confirmationCode: code,
+      });
     },
     onSuccess: () => {
       setCheckInCode('');
+      void qc.invalidateQueries({ queryKey: ['reception-today-queues', selectedBranchId] });
+    },
+  });
+
+  const checkInApptMut = useMutation({
+    mutationFn: (appointmentId: string) => queueApi.checkInMyAppointment(appointmentId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['reception-today-queues', selectedBranchId] });
+    },
+  });
+
+  const sessionLifecycleMut = useMutation({
+    mutationFn: (vars: {
+      queueSessionId?: string;
+      serviceId?: string;
+      action: 'open' | 'pause' | 'close';
+    }) => {
+      if (vars.queueSessionId) {
+        if (vars.action === 'open') return queueApi.openQueueSession(vars.queueSessionId);
+        if (vars.action === 'pause') return queueApi.pauseQueueSession(vars.queueSessionId);
+        return queueApi.closeQueueSession(vars.queueSessionId);
+      }
+      if (!selectedBranchId || !vars.serviceId) {
+        throw new Error('Branch and service required to open session.');
+      }
+      return queueApi.openBranchQueueSession(selectedBranchId, vars.serviceId, 'open');
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['reception-today-queues', selectedBranchId] });
+    },
+  });
+
+  const counterLifecycleMut = useMutation({
+    mutationFn: (vars: { counterId: string; action: 'open' | 'pause' | 'close' }) => {
+      if (vars.action === 'open') return queueApi.openCounter(vars.counterId);
+      if (vars.action === 'pause') return queueApi.pauseCounter(vars.counterId);
+      return queueApi.closeCounter(vars.counterId);
+    },
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['reception-today-queues', selectedBranchId] });
     },
   });
@@ -199,8 +250,22 @@ export default function ReceptionPage() {
     );
   }, [todayQuery.data?.tokens, searchQuery]);
 
+  const filteredAppointments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = (todayQuery.data?.appointments ?? []).filter((a) => a.status === 'booked');
+    if (!q) return list;
+    return list.filter(
+      (a) =>
+        a.confirmationCode.toLowerCase().includes(q) ||
+        a.customerName.toLowerCase().includes(q) ||
+        a.serviceName.toLowerCase().includes(q),
+    );
+  }, [todayQuery.data?.appointments, searchQuery]);
+
+  const canManageCounters =
+    activeRole === 'branch_manager' || activeRole === 'org_admin' || Boolean(user?.isPlatformAdmin);
   const canOverridePriority =
-    activeRole === 'branch_manager' || activeRole === 'org_admin';
+    activeRole === 'branch_manager' || activeRole === 'org_admin' || Boolean(user?.isPlatformAdmin);
 
   if (!isBootstrapping && !user) {
     return (
@@ -238,15 +303,16 @@ export default function ReceptionPage() {
           <select
             aria-label="Reception branch"
             value={selectedBranchId}
+            disabled={isBranchLocked}
             onChange={(e) => {
               const id = e.target.value;
               setSelectedBranchId(id);
               walkInKeyRef.current = createIdempotencyKey('rcpwi');
               if (id) navigate(`/reception/${id}`, { replace: true });
             }}
-            className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm font-medium text-[#0F172A]"
+            className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm font-medium text-[#0F172A] disabled:opacity-70"
           >
-            {(branchesQuery.data ?? []).map((b) => (
+            {visibleBranches.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
               </option>
@@ -268,13 +334,22 @@ export default function ReceptionPage() {
         </div>
       }
     >
-      {(todayQuery.isError || checkInTokenMut.isError || cancelMut.isError || checkInByCodeMut.isError) && (
+      {(todayQuery.isError ||
+        checkInTokenMut.isError ||
+        checkInApptMut.isError ||
+        cancelMut.isError ||
+        checkInByCodeMut.isError ||
+        sessionLifecycleMut.isError ||
+        counterLifecycleMut.isError) && (
         <ErrorAlert
           error={
             todayQuery.error ??
             checkInTokenMut.error ??
+            checkInApptMut.error ??
             cancelMut.error ??
-            checkInByCodeMut.error
+            checkInByCodeMut.error ??
+            sessionLifecycleMut.error ??
+            counterLifecycleMut.error
           }
           onRetry={() => void todayQuery.refetch()}
           className="mb-6"
@@ -292,15 +367,36 @@ export default function ReceptionPage() {
           <EmptyState
             icon={Ticket}
             title="No active queue sessions today"
-            description="Issue a walk-in token or check in an appointment to lazily open today's session."
+            description="Open a service queue session or issue a walk-in token to start today's queue."
             action={
-              <button
-                type="button"
-                onClick={() => setWalkInOpen(true)}
-                className="inline-flex min-h-11 items-center rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black"
-              >
-                Issue First Walk-In
-              </button>
+              <div className="flex flex-wrap justify-center gap-2">
+                {servicesQuery.data?.[0] && (
+                  <button
+                    type="button"
+                    disabled={sessionLifecycleMut.isPending}
+                    onClick={() =>
+                      sessionLifecycleMut.mutate({
+                        serviceId: servicesQuery.data![0]!.id,
+                        action: 'open',
+                      })
+                    }
+                    className="inline-flex min-h-11 items-center rounded-lg border border-[#0284C7] bg-white px-4 py-2 text-sm font-semibold text-[#0F172A]"
+                  >
+                    Open {servicesQuery.data[0].name} Session
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIssuedTicket(null);
+                    walkInKeyRef.current = createIdempotencyKey('rcpwi');
+                    setWalkInOpen(true);
+                  }}
+                  className="inline-flex min-h-11 items-center rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black"
+                >
+                  Issue First Walk-In
+                </button>
+              </div>
             }
           />
         ) : (
@@ -322,7 +418,8 @@ export default function ReceptionPage() {
                         {sess.serviceName}
                       </h2>
                       <div className="font-heading text-xs text-[#475569]">
-                        {sess.serviceCode} · {sess.businessDate}
+                        {sess.serviceCode} · {sess.businessDate} ·{' '}
+                        <span className="uppercase">{sess.status}</span>
                       </div>
                     </div>
                     <span className="rounded-full bg-[#EFF7FB] px-2.5 py-0.5 font-heading text-xs font-semibold text-[#0F172A]">
@@ -355,12 +452,146 @@ export default function ReceptionPage() {
                     <span className="text-[#475569]">Wait Estimate</span>
                     <span className="font-heading font-semibold text-[#0F172A]">{est.text}</span>
                   </div>
+
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {sess.status !== 'open' && (
+                      <button
+                        type="button"
+                        disabled={sessionLifecycleMut.isPending}
+                        onClick={() =>
+                          sessionLifecycleMut.mutate({
+                            queueSessionId: sess.queueSessionId,
+                            action: 'open',
+                          })
+                        }
+                        className="min-h-8 rounded border border-[#059669] bg-[#ECFDF5] px-2.5 py-1 text-[11px] font-semibold text-[#064E3B]"
+                      >
+                        Open
+                      </button>
+                    )}
+                    {sess.status === 'open' && (
+                      <button
+                        type="button"
+                        disabled={sessionLifecycleMut.isPending}
+                        onClick={() =>
+                          sessionLifecycleMut.mutate({
+                            queueSessionId: sess.queueSessionId,
+                            action: 'pause',
+                          })
+                        }
+                        className="min-h-8 rounded border border-[#D97706] bg-[#FEF3C7] px-2.5 py-1 text-[11px] font-semibold text-[#78350F]"
+                      >
+                        Pause
+                      </button>
+                    )}
+                    {sess.status !== 'closed' && (
+                      <button
+                        type="button"
+                        disabled={sessionLifecycleMut.isPending}
+                        onClick={() =>
+                          sessionLifecycleMut.mutate({
+                            queueSessionId: sess.queueSessionId,
+                            action: 'close',
+                          })
+                        }
+                        className="min-h-8 rounded border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-semibold text-[#0F172A]"
+                      >
+                        Close
+                      </button>
+                    )}
+                  </div>
                 </article>
               );
             })}
           </div>
         )}
       </section>
+
+      {/* Counters Overview */}
+      {(todayQuery.data?.counters?.length ?? 0) > 0 && (
+        <section aria-label="Branch counters status" className="mb-6 rounded-xl border border-[#E0F0F8] bg-white p-5">
+          <h2 className="font-heading text-sm font-bold uppercase tracking-wide text-[#475569]">
+            Branch Counters
+          </h2>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {todayQuery.data!.counters!.map((ctr) => (
+              <div
+                key={ctr.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] px-3.5 py-2.5 text-xs"
+              >
+                <div>
+                  <div className="font-heading font-bold text-[#0F172A]">{ctr.name}</div>
+                  <div className="text-[#475569]">Status: {ctr.status}</div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <StatusBadge kind="counter" status={ctr.status} />
+                  {canManageCounters && (
+                    <>
+                      {ctr.status !== 'open' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            counterLifecycleMut.mutate({ counterId: ctr.id, action: 'open' })
+                          }
+                          className="rounded border border-[#059669] px-2 py-1 font-semibold text-[#065F46]"
+                        >
+                          Open
+                        </button>
+                      )}
+                      {ctr.status === 'open' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            counterLifecycleMut.mutate({ counterId: ctr.id, action: 'pause' })
+                          }
+                          className="rounded border border-[#D97706] px-2 py-1 font-semibold text-[#78350F]"
+                        >
+                          Pause
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Booked Arrivals Today */}
+      {filteredAppointments.length > 0 && (
+        <section aria-label="Expected booked appointments" className="mb-6 rounded-xl border border-[#E0F0F8] bg-white p-5">
+          <h2 className="font-heading text-sm font-bold uppercase tracking-wide text-[#475569]">
+            Booked Arrivals Today ({filteredAppointments.length})
+          </h2>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredAppointments.map((appt) => (
+              <div
+                key={appt.id}
+                className="flex items-center justify-between gap-3 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] p-3 text-xs"
+              >
+                <div>
+                  <div className="font-heading font-bold text-[#0F172A]">
+                    {appt.confirmationCode} · {appt.customerName}
+                  </div>
+                  <div className="text-[#475569]">
+                    {appt.serviceName} ({appt.serviceCode})
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={checkInApptMut.isPending}
+                  onClick={() => checkInApptMut.mutate(appt.id)}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-[#059669] px-3 py-1.5 font-semibold text-black hover:opacity-90"
+                >
+                  <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Check In</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Quick Check-In + Filter */}
       <section className="mb-6 grid gap-4 rounded-xl border border-[#E0F0F8] bg-white p-5 lg:grid-cols-12">

@@ -43,6 +43,7 @@ export interface ApiRequestOptions {
   idempotencyKey?: string;
   accessToken?: string | null;
   skipAuthRetry?: boolean;
+  skipTenantHeader?: boolean;
   signal?: AbortSignal;
 }
 
@@ -131,6 +132,7 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
     idempotencyKey,
     accessToken,
     skipAuthRetry = false,
+    skipTenantHeader = false,
     signal,
   } = options;
 
@@ -143,7 +145,7 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  if (activeOrgId) {
+  if (activeOrgId && !skipTenantHeader && !path.startsWith('/api/v1/public/')) {
     headers['X-Tenant-Org-Id'] = activeOrgId;
   }
   if (idempotencyKey) {
@@ -188,6 +190,7 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
 
 export interface PublicBranch {
   id: string;
+  organisationId?: string;
   slug: string;
   name: string;
   timezone: string;
@@ -237,6 +240,7 @@ export interface AppointmentSummaryItem {
   id: string;
   branchId: string;
   branchName?: string;
+  branchTimezone?: string;
   serviceId: string;
   serviceName?: string;
   slotStartUtc: string;
@@ -246,6 +250,19 @@ export interface AppointmentSummaryItem {
   status: AppointmentStatus;
   confirmationCode: string;
   queueSessionId?: string | null;
+}
+
+export interface PublicAppointmentSummary {
+  branchId: string;
+  branchName: string;
+  branchTimezone: string;
+  serviceId: string;
+  serviceName: string;
+  slotStartUtc: string;
+  slotEndUtc: string;
+  slotUtcOffset: string;
+  businessDate: string;
+  status: AppointmentStatus;
 }
 
 export interface WalkInResponse {
@@ -275,6 +292,7 @@ export interface DisplayBoardServiceSummary {
   activeCounters: number;
   estimatedWaitMinutes: number | null;
   isEstimate: true;
+  upNext?: string[];
 }
 
 export interface DisplayBoardPayload {
@@ -322,14 +340,87 @@ export interface QueueTokenItem {
   confirmationCode?: string | null;
   customerName?: string | null;
   publicTrackingUrl?: string | null;
+  selectionExplanation?: SelectionExplanation | null;
   version?: number;
+}
+
+export interface TodayBookedAppointmentItem {
+  id: string;
+  confirmationCode: string;
+  serviceId: string;
+  serviceName: string;
+  serviceCode: string;
+  slotStartUtc: string;
+  slotEndUtc: string;
+  slotUtcOffset: string;
+  status: AppointmentStatus;
+  customerName: string;
 }
 
 export interface TodayQueuesResponse {
   branchId: string;
   businessDate?: string;
+  counters?: CounterRecord[];
   sessions: TodayQueueSessionSummary[];
   tokens: QueueTokenItem[];
+  appointments?: TodayBookedAppointmentItem[];
+}
+
+export interface MyTokenItem {
+  id: string;
+  queueSessionId: string;
+  displayCode: string;
+  source: TokenSource;
+  status: TokenStatus;
+  branchId: string;
+  branchName: string;
+  branchTimezone: string;
+  serviceId: string;
+  serviceName: string;
+  counterName: string | null;
+  positionAhead: number;
+  activeCounters: number;
+  estimatedWaitMinutes: number | null;
+  estimateReason: 'configured_average' | 'rolling_average' | 'no_active_counters';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TokenEventRecord {
+  id: string;
+  eventType: string;
+  actorId?: string | null;
+  actorRole: string | null;
+  counterId: string | null;
+  fromStatus: string | null;
+  toStatus: string;
+  reason: string | null;
+  metadata?: Record<string, unknown>;
+  sequence: number;
+  createdAt: string;
+}
+
+export interface BranchAuditEventRecord extends TokenEventRecord {
+  queueSessionId: string;
+  tokenId: string;
+}
+
+export interface SlotBucketRecord {
+  id: string;
+  branchId: string;
+  serviceId: string;
+  slotStartUtc: string;
+  slotEndUtc: string;
+  capacity: number;
+  bookedCount: number;
+}
+
+export interface PlatformMetricsPayload {
+  status: 'ok';
+  uptimeSeconds: number;
+  sseConnections: number;
+  outbox: { pending: number; failed: number };
+  memory: { rssBytes: number; heapUsedBytes: number };
 }
 
 export interface SelectionExplanation {
@@ -378,6 +469,8 @@ export interface CounterRecord {
   serviceIds?: string[];
   services?: Array<{ id: string; name: string; code: string }>;
   noShowGraceSeconds?: number;
+  allowRequeueOnNotReady?: boolean;
+  maxRequeueCount?: number;
 }
 
 export interface OperatingHourEntry {
@@ -472,6 +565,7 @@ export interface OrgMemberRecord {
   fullName?: string;
   organisationId: string;
   branchId: string | null;
+  branchName?: string | null;
   role: Role;
   status: 'active' | 'revoked';
 }
@@ -480,6 +574,7 @@ export interface InvitationRecord {
   id: string;
   organisationId: string;
   branchId: string | null;
+  branchName?: string | null;
   email: string;
   role: Role;
   expiresAt: string;
@@ -501,6 +596,7 @@ export interface DlqJobRecord {
   attempts: number;
   lastError: string;
   failedAt: string;
+  payload?: unknown;
 }
 
 export interface PlatformOrganisationRecord {
@@ -589,6 +685,11 @@ export const queueApi = {
       `/api/v1/public/queues/${encodeURIComponent(queueSessionId)}/summary`,
     );
   },
+  getPublicAppointment(manageToken: string) {
+    return apiFetch<PublicAppointmentSummary>(
+      `/api/v1/public/appointments/${encodeURIComponent(manageToken)}`,
+    );
+  },
   cancelPublicAppointment(manageToken: string, reason: string | undefined, idempotencyKey: string) {
     return apiFetch<{ status: AppointmentStatus }>(
       `/api/v1/public/appointments/${encodeURIComponent(manageToken)}/cancel`,
@@ -628,16 +729,32 @@ export const queueApi = {
       };
     },
     idempotencyKey: string,
+    skipTenantHeader = false,
   ) {
     return apiFetch<CreateAppointmentResponse>('/api/v1/appointments', {
       method: 'POST',
       body,
       idempotencyKey,
+      skipTenantHeader,
     });
   },
   async listMyAppointments(): Promise<AppointmentSummaryItem[]> {
     const res = await apiFetch<unknown>('/api/v1/appointments/me');
     return unwrapList<AppointmentSummaryItem>(res, ['appointments']);
+  },
+  async listMyTokens(): Promise<MyTokenItem[]> {
+    const res = await apiFetch<unknown>('/api/v1/tokens/me');
+    return unwrapList<MyTokenItem>(res, ['tokens']);
+  },
+  async getTokenEvents(tokenId: string): Promise<TokenEventRecord[]> {
+    const res = await apiFetch<unknown>(`/api/v1/tokens/${encodeURIComponent(tokenId)}/events`);
+    return unwrapList<TokenEventRecord>(res, ['events']);
+  },
+  async getBranchAuditEvents(branchId: string): Promise<BranchAuditEventRecord[]> {
+    const res = await apiFetch<unknown>(
+      `/api/v1/branches/${encodeURIComponent(branchId)}/audit-events`,
+    );
+    return unwrapList<BranchAuditEventRecord>(res, ['events']);
   },
   cancelAppointment(appointmentId: string, reason: string | undefined, idempotencyKey: string) {
     return apiFetch<Record<string, unknown>>(
@@ -724,11 +841,41 @@ export const queueApi = {
       return {
         branchId: typeof res.branchId === 'string' ? res.branchId : branchId,
         businessDate: typeof res.businessDate === 'string' ? res.businessDate : undefined,
+        counters: unwrapList<CounterRecord>(res, ['counters']),
         sessions: unwrapList<TodayQueueSessionSummary>(res, ['sessions']),
         tokens: unwrapList<QueueTokenItem>(res, ['tokens']),
+        appointments: unwrapList<TodayBookedAppointmentItem>(res, ['appointments']),
       };
     }
-    return { branchId, sessions: [], tokens: [] };
+    return { branchId, counters: [], sessions: [], tokens: [], appointments: [] };
+  },
+  openBranchQueueSession(
+    branchId: string,
+    serviceId: string,
+    status: 'open' | 'paused' | 'closed' = 'open',
+  ) {
+    return apiFetch<{ session: { id: string; status: string } }>(
+      `/api/v1/branches/${encodeURIComponent(branchId)}/queue-sessions`,
+      { method: 'POST', body: { serviceId, status } },
+    );
+  },
+  openQueueSession(queueSessionId: string) {
+    return apiFetch<{ session: { id: string; status: string } }>(
+      `/api/v1/queue-sessions/${encodeURIComponent(queueSessionId)}/open`,
+      { method: 'POST', body: {} },
+    );
+  },
+  pauseQueueSession(queueSessionId: string) {
+    return apiFetch<{ session: { id: string; status: string } }>(
+      `/api/v1/queue-sessions/${encodeURIComponent(queueSessionId)}/pause`,
+      { method: 'POST', body: {} },
+    );
+  },
+  closeQueueSession(queueSessionId: string) {
+    return apiFetch<{ session: { id: string; status: string } }>(
+      `/api/v1/queue-sessions/${encodeURIComponent(queueSessionId)}/close`,
+      { method: 'POST', body: {} },
+    );
   },
   checkInToken(
     tokenId: string,
@@ -798,10 +945,10 @@ export const queueApi = {
       { method: 'POST', body: {} },
     );
   },
-  noShowToken(tokenId: string) {
+  noShowToken(tokenId: string, overrideReason?: string) {
     return apiFetch<Record<string, unknown>>(
       `/api/v1/tokens/${encodeURIComponent(tokenId)}/no-show`,
-      { method: 'POST', body: {} },
+      { method: 'POST', body: overrideReason ? { overrideReason } : {} },
     );
   },
   requeueToken(tokenId: string) {
@@ -856,6 +1003,11 @@ export const queueApi = {
     });
     return unwrapEntity<PublicBranch>(res, 'branch');
   },
+  deleteBranch(branchId: string) {
+    return apiFetch<{ ok: boolean }>(`/api/v1/branches/${encodeURIComponent(branchId)}`, {
+      method: 'DELETE',
+    });
+  },
   async listServices(): Promise<PublicService[]> {
     const res = await apiFetch<unknown>('/api/v1/services');
     return unwrapList<PublicService>(res, ['services']);
@@ -876,6 +1028,8 @@ export const queueApi = {
     serviceId: string,
     body: Partial<{
       name: string;
+      code: string;
+      tokenPrefix: string;
       averageDurationMinutes: number;
       slotDurationMinutes: number;
       slotCapacity: number;
@@ -888,6 +1042,11 @@ export const queueApi = {
       body,
     });
     return unwrapEntity<PublicService>(res, 'service');
+  },
+  deleteService(serviceId: string) {
+    return apiFetch<{ ok: boolean }>(`/api/v1/services/${encodeURIComponent(serviceId)}`, {
+      method: 'DELETE',
+    });
   },
   async createCounter(body: {
     branchId: string;
@@ -902,7 +1061,9 @@ export const queueApi = {
     counterId: string,
     body: {
       name?: string;
+      status?: CounterStatus;
       active?: boolean;
+      assignedUserId?: string | null;
       serviceIds?: string[];
     },
   ) {
@@ -911,6 +1072,32 @@ export const queueApi = {
       body,
     });
     return unwrapEntity<CounterRecord>(res, 'counter');
+  },
+  deleteCounter(counterId: string) {
+    return apiFetch<{ ok: boolean }>(`/api/v1/counters/${encodeURIComponent(counterId)}`, {
+      method: 'DELETE',
+    });
+  },
+  async listSlotBuckets(
+    branchId: string,
+    serviceId: string,
+    date: string,
+  ): Promise<SlotBucketRecord[]> {
+    const params = new URLSearchParams({ branchId, serviceId, date });
+    const res = await apiFetch<unknown>(`/api/v1/slot-buckets?${params.toString()}`);
+    return unwrapList<SlotBucketRecord>(res, ['slotBuckets']);
+  },
+  async overrideSlotBucketCapacity(body: {
+    branchId: string;
+    serviceId: string;
+    slotStartUtc: string;
+    capacity: number;
+  }): Promise<SlotBucketRecord> {
+    const res = await apiFetch<unknown>('/api/v1/slot-buckets/capacity', {
+      method: 'PUT',
+      body,
+    });
+    return unwrapEntity<SlotBucketRecord>(res, 'slotBucket');
   },
   async getOperatingHours(branchId: string): Promise<OperatingHourEntry[]> {
     const res = await apiFetch<unknown>(
@@ -986,6 +1173,12 @@ export const queueApi = {
       method: 'DELETE',
     });
   },
+  resendInvitation(id: string) {
+    return apiFetch<CreateMembershipOrInviteResponse>(
+      `/api/v1/invitations/${encodeURIComponent(id)}/resend`,
+      { method: 'POST', body: {} },
+    );
+  },
   async updateMembership(
     id: string,
     body: { role?: Role; branchId?: string | null; status?: 'active' | 'revoked' },
@@ -1018,6 +1211,19 @@ export const queueApi = {
       body,
     });
     return unwrapEntity<PlatformOrganisationRecord>(res, 'organisation');
+  },
+  async updatePlatformOrganisation(
+    organisationId: string,
+    body: { name?: string; timezone?: string; status?: 'active' | 'suspended' | 'archived' },
+  ) {
+    const res = await apiFetch<unknown>(
+      `/api/v1/platform/organisations/${encodeURIComponent(organisationId)}`,
+      { method: 'PATCH', body },
+    );
+    return unwrapEntity<PlatformOrganisationRecord>(res, 'organisation');
+  },
+  getPlatformMetrics() {
+    return apiFetch<PlatformMetricsPayload>('/api/v1/metrics');
   },
   async listDlqJobs(): Promise<DlqJobRecord[]> {
     const res = await apiFetch<unknown>('/api/v1/platform/dlq');

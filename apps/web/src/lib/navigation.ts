@@ -37,13 +37,23 @@ export const PRIMARY_NAV_ITEMS: readonly NavItem[] = [
     roles: ['branch_manager', 'org_admin'],
     platformOnly: false,
   },
+  {
+    label: 'Organisations',
+    to: '/platform/organisations',
+    platformOnly: true,
+  },
+  {
+    label: 'DLQ',
+    to: '/platform/dlq',
+    platformOnly: true,
+  },
 ];
 
 export function resolveHomeRouteForMemberships(
   memberships: readonly MembershipSummary[],
   isPlatformAdmin: boolean,
 ): string {
-  if (isPlatformAdmin) return '/admin/notifications';
+  if (isPlatformAdmin) return '/platform/organisations';
   const active = memberships.find((m) => m.status === 'active');
   if (!active) return '/book';
 
@@ -66,6 +76,7 @@ export function canSeeNavItem(
   role: Role | null,
   isPlatformAdmin: boolean,
 ): boolean {
+  if (item.platformOnly) return isPlatformAdmin;
   if (isPlatformAdmin && item.to.startsWith('/admin')) return true;
   if (!item.roles) return true;
   if (!role) return false;

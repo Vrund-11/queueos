@@ -445,6 +445,7 @@ export const publicDisplayBoardSchema = z
         activeCounters: z.number().int().min(0),
         estimatedWaitMinutes: z.number().int().min(0).nullable(),
         isEstimate: z.literal(true),
+        upNext: z.array(z.string()).default([]),
       }),
     ),
     queueSessionIds: z.array(uuidSchema).default([]),
@@ -548,6 +549,7 @@ export const appointmentSummarySchema = z.object({
   id: uuidSchema,
   branchId: uuidSchema,
   branchName: z.string().optional(),
+  branchTimezone: z.string().optional(),
   serviceId: uuidSchema,
   serviceName: z.string().optional(),
   slotStartUtc: z.string().datetime(),
@@ -558,3 +560,12 @@ export const appointmentSummarySchema = z.object({
   confirmationCode: z.string(),
   queueSessionId: uuidSchema.nullable().optional(),
 });
+
+export const overrideSlotBucketSchema = z
+  .object({
+    branchId: uuidSchema,
+    serviceId: uuidSchema,
+    slotStartUtc: z.string().datetime(),
+    capacity: z.number().int().min(1).max(500),
+  })
+  .strict();

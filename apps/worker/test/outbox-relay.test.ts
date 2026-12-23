@@ -89,6 +89,29 @@ describe('routeOutboxEvent', () => {
     });
   });
 
+  it('routes membership.invited with email-only payload to notification job', () => {
+    const event: OutboxEventRow = {
+      id: 'outbox-inv-1',
+      organisation_id: 'org-1',
+      event_type: 'membership.invited',
+      aggregate_type: 'invitation',
+      aggregate_id: 'inv-1',
+      attempts: 0,
+      payload_json: {
+        email: 'new.staff@example.test',
+        role: 'receptionist',
+        organisationName: 'Sunrise Demo Clinic',
+        acceptUrl: 'http://localhost:5173/invitations/accept?token=tok123',
+        publishSse: false,
+      },
+    };
+
+    const plan = routeOutboxEvent(event);
+    expect(plan.sse).toBeUndefined();
+    expect(plan.notification?.jobId).toBe('outbox-inv-1');
+    expect(plan.notification?.data.eventType).toBe('membership.invited');
+  });
+
   it('skips SSE when publishSse is false and routes upcoming turn reminders', () => {
     const event: OutboxEventRow = {
       id: 'outbox-2',

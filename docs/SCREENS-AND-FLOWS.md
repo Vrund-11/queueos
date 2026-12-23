@@ -26,7 +26,7 @@
 ### 2.2 Receptionist (`/reception/:branchId`)
 - **Today's Queue Dashboard:** Columns per service queue showing `waiting`, `called`, `serving`, `open counters`, `estimated wait`.
 - **Walk-In Issue Drawer:** Select service, name, optional contact, elderly/accessibility toggle → instant printable/copyable ticket with `displayCode`, QR code to `/track/:publicToken`, and estimated wait. Client attaches stable UUID `Idempotency-Key` per submission attempt to survive double-click/timeout.
-- **Check-In Panel:** Lookup by `confirmationCode` (or customer name within branch scope), single-click Check-In (`booked → checked_in → waiting`).
+- **Check-In Panel:** Lookup by `confirmationCode` (or customer name within branch scope), single-click Check-In (`POST /api/v1/public/appointments/check-in` or `POST /api/v1/appointments/:appointmentId/check-in`, `booked → checked_in → waiting`).
 
 ### 2.3 Service Agent (`/staff/counter/:counterId`)
 - **Top bar:** Counter status pill (`Open` / `Paused` / `Closed`), Open/Pause/Close buttons, bound services chips.

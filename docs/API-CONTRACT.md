@@ -64,7 +64,9 @@
 | `GET` | `/api/v1/public/tokens/:publicToken/status` | Single-token lookup via **opaque CSPRNG 192-bit `public_status_token`** (NOT sequential ID or UUID). Zero PII! |
 | `POST` | `/api/v1/public/walk-ins` | Allowed only if `queue_policies.allow_public_walk_in = true`; strict rate limit |
 | `POST` | `/api/v1/public/appointments/:manageToken/cancel` | Self-service cancel via opaque `public_manage_token` |
+| `GET` | `/api/v1/public/appointments/:manageToken` | Zero-PII booking summary (`branchId`, `branchName`, `branchTimezone`, `serviceId`, `serviceName`, `slotStartUtc`, `status`) |
 | `POST` | `/api/v1/public/appointments/:manageToken/reschedule` | Self-service reschedule via opaque `public_manage_token` |
+| `POST` | `/api/v1/public/appointments/check-in` | Confirmation-code check-in across branch/service queues |
 | `GET` | `/api/v1/public/queues/:queueSessionId/stream` | SSE stream (zero PII), supports `Last-Event-ID` replay or `queue.snapshot` |
 | `GET` | `/api/v1/public/queues/:queueSessionId/summary` | Poll fallback if SSE/Redis unavailable (zero PII) |
 
@@ -73,25 +75,29 @@
 |---|---|---|---|
 | `POST` | `/api/v1/appointments` | Public (if enabled) or any authenticated | Requires `Idempotency-Key`; returns `confirmationCode`, `manageUrl`, `slotStartUtc` |
 | `GET` | `/api/v1/appointments/me` | `customer` | Own appointments (cursor paginated) |
-| `POST` | `/api/v1/appointments/:appointmentId/cancel` | `customer` (owner), `receptionist`, `branch_manager`, `organisation_admin` | Cutoff enforced for customer |
+| `POST` | `/api/v1/appointments/:appointmentId/cancel` | `customer` (owner), `receptionist`, `branch_manager`, `org_admin` | Cutoff enforced for customer |
 | `POST` | `/api/v1/appointments/:appointmentId/reschedule` | same | Requires `Idempotency-Key`; atomic release + rebook |
-| `POST` | `/api/v1/queues/:queueSessionId/check-in` | `customer` (owner), `receptionist`, `branch_manager` | Transitions `booked → checked_in → waiting` |
+| `POST` | `/api/v1/appointments/:appointmentId/check-in` | `customer` (owner), `receptionist`, `branch_manager`, `org_admin` | Direct appointment check-in (resolves/opens service queue session) |
+| `POST` | `/api/v1/queues/:queueSessionId/check-in` | `customer` (owner), `receptionist`, `branch_manager`, `org_admin` | Transitions `booked → checked_in → waiting` |
+| `GET` | `/api/v1/tokens/me` | Authenticated | Customer's own queue tokens & live wait position |
 | `GET` | `/api/v1/tokens/:tokenId/status` | Authenticated owner or branch staff | Full token detail scoped to `organisation_id` |
 | `GET` | `/api/v1/queues/:queueSessionId/stream` | Authenticated branch staff | SSE stream with same replay contract + operational metadata (still no PII unless needed) |
 
 ### Reception APIs
 | Method | Path | Roles | Notes |
 |---|---|---|---|
-| `POST` | `/api/v1/walk-ins` | `receptionist`, `branch_manager`, `organisation_admin` | Requires `Idempotency-Key`; atomic token generation |
-| `GET` | `/api/v1/branches/:branchId/queues/today` | `receptionist`, `service_agent`, `branch_manager`, `organisation_admin` | Today's sessions, waiting counts, active counters, wait estimates |
-| `POST` | `/api/v1/tokens/:tokenId/check-in` | `receptionist`, `branch_manager`, `organisation_admin` | Check in appointment token |
-| `POST` | `/api/v1/tokens/:tokenId/cancel` | `receptionist`, `branch_manager`, `organisation_admin` | Cancel `booked` or `waiting` token |
-| `POST` | `/api/v1/tokens/:tokenId/priority` | `branch_manager`, `organisation_admin` (staff override) | Explicit boost + required `reason`; logs `token.priority_overridden` |
+| `POST` | `/api/v1/walk-ins` | `receptionist`, `branch_manager`, `org_admin` | Requires `Idempotency-Key`; atomic token generation |
+| `GET` | `/api/v1/branches/:branchId/queues/today` | `receptionist`, `service_agent`, `branch_manager`, `org_admin` | Today's sessions, waiting counts, counters, booked arrivals, wait estimates |
+| `POST` | `/api/v1/branches/:branchId/queue-sessions` | `receptionist`, `branch_manager`, `org_admin` | Explicitly create/set today's service queue session status |
+| `POST` | `/api/v1/queue-sessions/:queueSessionId/{open,pause,close}` | `receptionist`, `branch_manager`, `org_admin` | Open/pause/close queue session lifecycle |
+| `POST` | `/api/v1/tokens/:tokenId/check-in` | `receptionist`, `branch_manager`, `org_admin` | Check in appointment token |
+| `POST` | `/api/v1/tokens/:tokenId/cancel` | `receptionist`, `branch_manager`, `org_admin` | Cancel `booked` or `waiting` token |
+| `POST` | `/api/v1/tokens/:tokenId/priority` | `branch_manager`, `org_admin` (staff override) | Explicit boost + required `reason`; logs `token.priority_overridden` |
 
 ### Staff / Counter APIs
 | Method | Path | Roles | Notes |
 |---|---|---|---|
-| `POST` | `/api/v1/counters/:counterId/open` | `service_agent`, `branch_manager`, `organisation_admin` | Sets counter `open` |
+| `POST` | `/api/v1/counters/:counterId/open` | `service_agent`, `branch_manager`, `org_admin` | Sets counter `open` |
 | `POST` | `/api/v1/counters/:counterId/pause` | same | Sets counter `paused` |
 | `POST` | `/api/v1/counters/:counterId/close` | same | Sets counter `closed` (fails `409` if holding active token) |
 | `POST` | `/api/v1/counters/:counterId/call-next` | same | Deadlock-safe `SKIP LOCKED`; returns token + explanation JSON |
@@ -105,18 +111,20 @@
 ### Admin, Analytics & Platform APIs
 | Method | Path | Roles | Notes |
 |---|---|---|---|
-| `POST` / `PATCH` | `/api/v1/branches`, `/api/v1/branches/:branchId` | `organisation_admin` | Create/update branch & IANA timezone |
-| `POST` / `PATCH` | `/api/v1/services`, `/api/v1/services/:serviceId` | `organisation_admin` | Create/update service & `slot_capacity` |
-| `POST` / `PATCH` | `/api/v1/counters`, `/api/v1/counters/:counterId` | `branch_manager`, `organisation_admin` | Counter CRUD + `counter_services` mapping |
-| `PUT` | `/api/v1/branches/:branchId/operating-hours` | `branch_manager`, `organisation_admin` | Weekly schedule + break periods |
-| `POST` / `DELETE` | `/api/v1/holidays`, `/api/v1/holidays/:holidayId` | `branch_manager`, `organisation_admin` | Full/partial holidays |
-| `PUT` | `/api/v1/queue-policies/:policyId` | `branch_manager`, `organisation_admin` | Bumps `rule_version` on change |
-| `POST` / `PATCH` | `/api/v1/memberships`, `/api/v1/memberships/:id` | `organisation_admin` | Staff assignments |
-| `GET` | `/api/v1/analytics/wait-times?branchId=&from=&to=` | `branch_manager`, `organisation_admin` | Avg wait, avg service, SLA compliance, queue length by hour |
+| `POST` / `PATCH` / `DELETE` | `/api/v1/branches`, `/api/v1/branches/:branchId` | `org_admin` | Create/update/deactivate branch & IANA timezone |
+| `POST` / `PATCH` / `DELETE` | `/api/v1/services`, `/api/v1/services/:serviceId` | `org_admin` | Create/update/delete service & `slot_capacity` |
+| `POST` / `PATCH` / `DELETE` | `/api/v1/counters`, `/api/v1/counters/:counterId` | `branch_manager`, `org_admin` | Counter CRUD + `assignedUserId` + `counter_services` mapping |
+| `PUT` | `/api/v1/branches/:branchId/operating-hours` | `branch_manager`, `org_admin` | Weekly schedule + break periods |
+| `POST` / `DELETE` | `/api/v1/holidays`, `/api/v1/holidays/:holidayId` | `branch_manager`, `org_admin` | Full/partial holidays (branch or org-wide) |
+| `GET` / `PUT` | `/api/v1/slot-buckets`, `/api/v1/slot-buckets/capacity` | `branch_manager`, `org_admin` | Inspect/override per-slot bucket capacity |
+| `POST` / `PUT` | `/api/v1/queue-policies`, `/api/v1/queue-policies/:policyId` | `branch_manager`, `org_admin` | Create policy or bump `rule_version` on change |
+| `POST` / `PATCH` | `/api/v1/memberships`, `/api/v1/memberships/:id` | `org_admin` | Staff invitations & role/branch assignments |
+| `GET` / `POST` / `DELETE` | `/api/v1/invitations`, `/:id/resend`, `/:id` | `org_admin`, `branch_manager` (read) | List/resend/revoke pending staff invitations |
+| `GET` | `/api/v1/analytics/wait-times?branchId=&from=&to=` | `branch_manager`, `org_admin` | Avg wait, avg service, SLA compliance, queue length by hour |
 | `GET` | `/api/v1/analytics/no-shows?branchId=&from=&to=` | same | No-show rate, served/counter, appointment utilisation |
 | `GET` | `/api/v1/notifications` / `POST /api/v1/notifications/:id/read` | Authenticated | Own in-app notifications |
-| `POST` / `GET` | `/api/v1/platform/organisations` | `platform_admin` | Tenant management |
-| `GET` / `POST` | `/api/v1/platform/dlq`, `/api/v1/platform/dlq/:jobId/retry` | `platform_admin` | Inspect/retry failed BullMQ jobs |
+| `GET` / `POST` / `PATCH` | `/api/v1/platform/organisations`, `/:id` | `platform_admin` | Tenant management |
+| `GET` / `POST` | `/api/v1/platform/dlq`, `/api/v1/platform/dlq/:jobId/retry` | `platform_admin` | Inspect/retry failed BullMQ/outbox jobs |
 
 ## 3. JSON Examples
 
