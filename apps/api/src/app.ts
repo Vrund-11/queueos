@@ -38,8 +38,8 @@ export interface AppInstance {
   close: () => Promise<void>;
 }
 
-function sanitizeRequestUrl(url: string): string {
-  return url
+function sanitizeRequestUrl(url: string | undefined): string {
+  return (url ?? '')
     .replace(/(\/public\/tokens\/)[^/]+/g, '$1[REDACTED]')
     .replace(/(\/public\/appointments\/)[^/]+/g, '$1[REDACTED]');
 }
@@ -88,9 +88,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
         ...loggerOptions.serializers,
         req(request) {
           return {
-            method: request.method,
-            url: sanitizeRequestUrl(request.url),
-            remoteAddress: request.ip,
+            method: request?.method,
+            url: sanitizeRequestUrl(request?.url ?? request?.raw?.url),
+            remoteAddress: request?.ip,
           };
         },
       },
