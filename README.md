@@ -2,7 +2,7 @@
 
 Reusable multi-tenant appointment scheduling and walk-in token-management engine for clinics, banks, government offices, salons, colleges, repair centres, and service desks.
 
-> **Status:** Documentation / specification phase — **application code is not yet implemented**. No tests, migrations, seeds, or load benchmarks have been executed yet. All performance figures are **unmeasured targets**.
+> **Status:** Implemented across `apps/{api,web,worker}` and `packages/{config,contracts,ui}` (`v1.0.0-rc1`). CI verified in GitHub Actions run `51326777847` (`91/91` Vitest tests, `5/5` Playwright visual/WCAG/live E2E, `5,000` synthetic token/slot EXPLAIN ANALYZE, and k6 smoke + cap-1 booking contention). Local Windows verification covered unit tests and production builds (`PG`-dependent integration specs & full-stack E2E ran in CI Ubuntu containers due to offline Windows Docker). Measured benchmarks live in [docs/performance/load-test-report.md](./docs/performance/load-test-report.md).
 
 ## Documentation Index
 
@@ -88,9 +88,11 @@ pnpm db:seed              # seeds fictional demo orgs; refused when NODE_ENV=pro
 pnpm dev                  # runs api (:4000), worker, web (:5173)
 pnpm typecheck && pnpm lint
 pnpm test                 # Vitest unit + integration (needs Docker PG + Redis)
-pnpm test:e2e             # Playwright (needs running stack)
-pnpm test:load            # k6 scripts in tests/load/ -> docs/performance/load-test-report.md
+pnpm test:e2e             # Playwright (e2e/)
+pnpm db:seed:perf && pnpm db:explain
 ```
+
+*(Note: Actual k6 scripts live under `infra/k6/`, Playwright suites under `e2e/`, and API schema/migrations under `apps/api/src/db/` and `apps/api/drizzle/`.)*
 
 **Planned local URLs:** Web `http://localhost:5173` · API `http://localhost:4000/api/v1` · Swagger UI `http://localhost:4000/docs` · Mailpit `http://localhost:8025` · Health `http://localhost:4000/health` · Ready `http://localhost:4000/ready`.
 
