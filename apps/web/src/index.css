@@ -1,2 +1,79 @@
 @import "@queueos/ui/tokens.css";
 @import "tailwindcss";
+
+@theme {
+  --font-heading: "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-body: "Fira Sans", system-ui, -apple-system, sans-serif;
+  --color-sky-primary: #0284c7;
+  --color-sky-secondary: #0ea5e9;
+  --color-emerald-cta: #059669;
+  --color-backdrop: #f0f9ff;
+  --color-ink: #0f172a;
+  --color-muted-surface: #eff7fb;
+  --color-muted-ink: #475569;
+  --color-border-ice: #e0f0f8;
+  --color-danger: #dc2626;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-body);
+    background-color: var(--color-background, #f0f9ff);
+    color: var(--color-foreground, #0f172a);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-heading {
+    font-family: var(--font-heading);
+  }
+
+  button,
+  a,
+  select,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ring, #0284c7);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes qo-call-ring {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(5, 150, 105, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(5, 150, 105, 0);
+  }
+}
+
+.qo-call-highlight {
+  animation: qo-call-ring 1.6s ease-in-out 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .qo-call-highlight {
+    animation: none !important;
+    box-shadow: 0 0 0 3px #059669;
+  }
+}
