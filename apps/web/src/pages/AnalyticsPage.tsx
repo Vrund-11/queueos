@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { BarChart3, CheckCircle2, Clock, UserX } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Bar,
@@ -35,6 +35,7 @@ export default function AnalyticsPage() {
   );
   const [fromDate, setFromDate] = useState(() => todayIsoDate());
   const [toDate, setToDate] = useState(() => todayIsoDate());
+  const datesTouchedRef = useRef(false);
 
   const branchesQuery = useQuery({
     queryKey: ['staff-branches'],
@@ -47,6 +48,19 @@ export default function AnalyticsPage() {
       setSelectedBranchId(activeMembership?.branchId ?? branchesQuery.data[0]!.id);
     }
   }, [branchesQuery.data, selectedBranchId, activeMembership?.branchId]);
+
+  const selectedBranch = useMemo(
+    () => branchesQuery.data?.find((b) => b.id === selectedBranchId) ?? null,
+    [branchesQuery.data, selectedBranchId],
+  );
+
+  useEffect(() => {
+    if (selectedBranch && !datesTouchedRef.current) {
+      const branchToday = todayIsoDate(selectedBranch.timezone);
+      setFromDate(branchToday);
+      setToDate(branchToday);
+    }
+  }, [selectedBranch]);
 
   const waitQuery = useQuery({
     queryKey: ['analytics-wait', selectedBranchId, fromDate, toDate],
@@ -102,7 +116,10 @@ export default function AnalyticsPage() {
             aria-label="From date"
             type="date"
             value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
+            onChange={(e) => {
+              datesTouchedRef.current = true;
+              setFromDate(e.target.value);
+            }}
             className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-heading text-sm tabular-nums"
           />
 
@@ -110,7 +127,10 @@ export default function AnalyticsPage() {
             aria-label="To date"
             type="date"
             value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
+            onChange={(e) => {
+              datesTouchedRef.current = true;
+              setToDate(e.target.value);
+            }}
             className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-heading text-sm tabular-nums"
           />
         </div>

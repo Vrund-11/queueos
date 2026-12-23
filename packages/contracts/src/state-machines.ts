@@ -129,6 +129,7 @@ const TOKEN_TRANSITION_SPECS: readonly TokenEdgeSpec[] = [
     from: 'booked',
     to: 'checked_in',
     allowedRoles: new Set<ActorRole>([
+      'public',
       'customer',
       'receptionist',
       'branch_manager',
@@ -136,7 +137,7 @@ const TOKEN_TRANSITION_SPECS: readonly TokenEdgeSpec[] = [
       'system',
     ]),
     validate(ctx) {
-      if (ctx.actorRole === 'customer' && ctx.isOwner === false) {
+      if (ctx.actorRole === 'customer' && ctx.isOwner !== true) {
         return fail(ERROR_CODES.FORBIDDEN, 'Customers may only check in their own booking', {
           from: ctx.from,
           to: ctx.to,
@@ -170,6 +171,7 @@ const TOKEN_TRANSITION_SPECS: readonly TokenEdgeSpec[] = [
     to: 'waiting',
     allowedRoles: new Set<ActorRole>([
       'system',
+      'public',
       'customer',
       'receptionist',
       'branch_manager',
@@ -187,7 +189,7 @@ const TOKEN_TRANSITION_SPECS: readonly TokenEdgeSpec[] = [
       'system',
     ]),
     validate(ctx) {
-      if (ctx.actorRole === 'customer' && ctx.isOwner === false) {
+      if (ctx.actorRole === 'customer' && ctx.isOwner !== true) {
         return fail(ERROR_CODES.FORBIDDEN, 'Cannot cancel another customer token', {});
       }
       return OK;
@@ -242,7 +244,7 @@ const TOKEN_TRANSITION_SPECS: readonly TokenEdgeSpec[] = [
       'system',
     ]),
     validate(ctx) {
-      if (ctx.actorRole === 'customer' && ctx.isOwner === false) {
+      if (ctx.actorRole === 'customer' && ctx.isOwner !== true) {
         return fail(ERROR_CODES.FORBIDDEN, 'Cannot cancel another customer token', {});
       }
       return OK;
@@ -264,6 +266,9 @@ const TOKEN_TRANSITION_SPECS: readonly TokenEdgeSpec[] = [
     to: 'waiting',
     allowedRoles: new Set<ActorRole>(['service_agent', 'branch_manager', 'org_admin']),
     validate(ctx) {
+      if (ctx.actorRole === 'service_agent' && ctx.actorOwnsCounter === false) {
+        return fail(ERROR_CODES.FORBIDDEN, 'Agent does not own the counter holding this token', {});
+      }
       if (ctx.policy?.allowRequeueOnNotReady === false) {
         return fail(
           ERROR_CODES.INVALID_TRANSITION,
@@ -288,6 +293,9 @@ const TOKEN_TRANSITION_SPECS: readonly TokenEdgeSpec[] = [
     to: 'no_show',
     allowedRoles: new Set<ActorRole>(['service_agent', 'branch_manager', 'org_admin', 'system']),
     validate(ctx) {
+      if (ctx.actorRole === 'service_agent' && ctx.actorOwnsCounter === false) {
+        return fail(ERROR_CODES.FORBIDDEN, 'Agent does not own the counter holding this token', {});
+      }
       if (ctx.actorRole !== 'system' && !hasStaffOverride(ctx)) {
         const graceSeconds = ctx.policy?.noShowGraceSeconds ?? 180;
         if (ctx.calledAtMs != null && ctx.nowMs != null) {
@@ -393,7 +401,7 @@ function validateCustomerCutoff(
   cutoffMinutes: number,
   action: string,
 ): TransitionValidationResult {
-  if (ctx.actorRole === 'customer' && ctx.isOwner === false) {
+  if (ctx.actorRole === 'customer' && ctx.isOwner !== true) {
     return fail(ERROR_CODES.FORBIDDEN, `Customers may only ${action} their own appointments`, {});
   }
   if (
@@ -430,6 +438,7 @@ const APPOINTMENT_TRANSITION_SPECS: readonly AppointmentEdgeSpec[] = [
     from: 'booked',
     to: 'checked_in',
     allowedRoles: new Set<ActorRole>([
+      'public',
       'customer',
       'receptionist',
       'branch_manager',
@@ -437,7 +446,7 @@ const APPOINTMENT_TRANSITION_SPECS: readonly AppointmentEdgeSpec[] = [
       'system',
     ]),
     validate(ctx) {
-      if (ctx.actorRole === 'customer' && ctx.isOwner === false) {
+      if (ctx.actorRole === 'customer' && ctx.isOwner !== true) {
         return fail(ERROR_CODES.FORBIDDEN, 'Customers may only check in their own booking', {});
       }
       return OK;

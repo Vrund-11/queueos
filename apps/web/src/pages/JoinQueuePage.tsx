@@ -133,18 +133,10 @@ export default function JoinQueuePage() {
     mutationFn: async () => {
       const code = confirmationCode.trim().toUpperCase();
       if (!code) throw new Error('Enter your confirmation code.');
-      if (!selectedBranchId) throw new Error('Select a branch.');
-      const today = await queueApi.getTodayQueues(selectedBranchId);
-      const matchSession =
-        today.sessions.find((s) => s.serviceId === selectedServiceId) ?? today.sessions[0];
-      if (!matchSession) {
-        throw new Error('No open queue session found for check-in today.');
-      }
-      await queueApi.checkInQueueAppointment(
-        matchSession.queueSessionId,
-        { confirmationCode: code },
-        createIdempotencyKey('ci'),
-      );
+      await queueApi.checkInPublicAppointment({
+        branchId: selectedBranchId || undefined,
+        confirmationCode: code,
+      });
       return code;
     },
     onSuccess: (code) => {

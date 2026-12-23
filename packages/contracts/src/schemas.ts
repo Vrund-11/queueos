@@ -48,7 +48,17 @@ export const hhmmSchema = z
 
 export const isoDateSchema = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD date');
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD date')
+  .refine((val) => {
+    const [y, m, d] = val.split('-').map(Number);
+    if (!y || !m || !d) return false;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return (
+      dt.getUTCFullYear() === y &&
+      dt.getUTCMonth() === m - 1 &&
+      dt.getUTCDate() === d
+    );
+  }, 'Invalid calendar date');
 
 // Error Envelope & Pagination
 export const errorEnvelopeSchema = z.object({
@@ -437,15 +447,32 @@ export const publicDisplayBoardSchema = z
         isEstimate: z.literal(true),
       }),
     ),
+    queueSessionIds: z.array(uuidSchema).default([]),
   })
   .strict();
 
 // Analytics, Notifications, SSE Frames
-export const analyticsRangeQuerySchema = z.object({
-  branchId: uuidSchema,
-  from: isoDateSchema,
-  to: isoDateSchema,
-});
+export const analyticsRangeQuerySchema = z
+  .object({
+    branchId: uuidSchema,
+    from: isoDateSchema,
+    to: isoDateSchema,
+  })
+  .refine((q) => q.from <= q.to, {
+    message: '`from` date must be on or before `to` date',
+    path: ['to'],
+  })
+  .refine(
+    (q) => {
+      const fromMs = Date.parse(`${q.from}T00:00:00Z`);
+      const toMs = Date.parse(`${q.to}T00:00:00Z`);
+      return (toMs - fromMs) / 86_400_000 <= 92;
+    },
+    {
+      message: 'Analytics date range cannot exceed 92 days',
+      path: ['to'],
+    },
+  );
 
 export const waitTimeAnalyticsSchema = z.object({
   branchId: uuidSchema,
@@ -520,11 +547,14 @@ export type SseFramePayload = z.infer<typeof sseFramePayloadSchema>;
 export const appointmentSummarySchema = z.object({
   id: uuidSchema,
   branchId: uuidSchema,
+  branchName: z.string().optional(),
   serviceId: uuidSchema,
+  serviceName: z.string().optional(),
   slotStartUtc: z.string().datetime(),
   slotEndUtc: z.string().datetime(),
   slotUtcOffset: z.string(),
   businessDate: isoDateSchema,
   status: z.enum(APPOINTMENT_STATUS_ENUM),
   confirmationCode: z.string(),
+  queueSessionId: uuidSchema.nullable().optional(),
 });

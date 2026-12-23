@@ -351,8 +351,9 @@ async function expireCalledTokensPastGrace(
 
   return withTransaction(pool, async (client) => {
     // Canonical lock order: appointments -> counters -> queue_sessions -> tokens
+    let lockedAppointmentIds: string[] = [];
     if (candidateAppointmentIds.length > 0) {
-      await client.query(
+      const lockedAppts = await client.query<{ id: string }>(
         `SELECT id
          FROM appointments
          WHERE id = ANY($1::uuid[])
@@ -360,10 +361,12 @@ async function expireCalledTokensPastGrace(
          FOR UPDATE SKIP LOCKED`,
         [candidateAppointmentIds],
       );
+      lockedAppointmentIds = lockedAppts.rows.map((r) => r.id);
     }
 
+    let lockedCounterIds: string[] = [];
     if (candidateCounterIds.length > 0) {
-      await client.query(
+      const lockedCtrs = await client.query<{ id: string }>(
         `SELECT id
          FROM counters
          WHERE id = ANY($1::uuid[])
@@ -371,6 +374,7 @@ async function expireCalledTokensPastGrace(
          FOR UPDATE SKIP LOCKED`,
         [candidateCounterIds],
       );
+      lockedCounterIds = lockedCtrs.rows.map((r) => r.id);
     }
 
     const lockedSessions = await client.query<{ id: string }>(
@@ -405,12 +409,21 @@ async function expireCalledTokensPastGrace(
          ON bp.branch_id = t.branch_id AND bp.service_id IS NULL AND bp.active = true
        WHERE t.id = ANY($1::uuid[])
          AND t.queue_session_id = ANY($2::uuid[])
+         AND (t.appointment_id IS NULL OR t.appointment_id = ANY($5::uuid[]))
+         AND (t.counter_id IS NULL OR t.counter_id = ANY($6::uuid[]))
          AND t.status = 'called'
          AND t.called_at IS NOT NULL
          AND t.called_at + make_interval(secs => COALESCE(sp.no_show_grace_seconds, bp.no_show_grace_seconds, $4)) <= $3
        ORDER BY t.queue_session_id ASC, t.id ASC
        FOR UPDATE OF t SKIP LOCKED`,
-      [candidateIds, lockedSessionIds, now, DEFAULT_NO_SHOW_GRACE_SECONDS],
+      [
+        candidateIds,
+        lockedSessionIds,
+        now,
+        DEFAULT_NO_SHOW_GRACE_SECONDS,
+        lockedAppointmentIds,
+        lockedCounterIds,
+      ],
     );
 
     if (lockedTokens.rows.length === 0) {
@@ -586,8 +599,9 @@ async function expireStaleEndOfDayTokens(
     id: string;
     queue_session_id: string;
     counter_id: string | null;
+    appointment_id: string | null;
   }>(
-    `SELECT t.id, t.queue_session_id, t.counter_id
+    `SELECT t.id, t.queue_session_id, t.counter_id, t.appointment_id
      FROM tokens t
      INNER JOIN queue_sessions qs ON qs.id = t.queue_session_id
      INNER JOIN branches b ON b.id = t.branch_id
@@ -607,15 +621,32 @@ async function expireStaleEndOfDayTokens(
   }
 
   const candidateIds = candidates.rows.map((r) => r.id);
+  const candidateAppointmentIds = [
+    ...new Set(candidates.rows.map((r) => r.appointment_id).filter((id): id is string => id !== null)),
+  ].sort();
   const candidateSessionIds = [...new Set(candidates.rows.map((r) => r.queue_session_id))].sort();
   const candidateCounterIds = [
     ...new Set(candidates.rows.map((r) => r.counter_id).filter((id): id is string => id !== null)),
   ].sort();
 
   return withTransaction(pool, async (client) => {
-    // Canonical lock order: counters -> queue_sessions -> tokens
+    // Canonical lock order: appointments -> counters -> queue_sessions -> tokens
+    let lockedAppointmentIds: string[] = [];
+    if (candidateAppointmentIds.length > 0) {
+      const lockedAppts = await client.query<{ id: string }>(
+        `SELECT id
+         FROM appointments
+         WHERE id = ANY($1::uuid[])
+         ORDER BY id ASC
+         FOR UPDATE SKIP LOCKED`,
+        [candidateAppointmentIds],
+      );
+      lockedAppointmentIds = lockedAppts.rows.map((r) => r.id);
+    }
+
+    let lockedCounterIds: string[] = [];
     if (candidateCounterIds.length > 0) {
-      await client.query(
+      const lockedCtrs = await client.query<{ id: string }>(
         `SELECT id
          FROM counters
          WHERE id = ANY($1::uuid[])
@@ -623,6 +654,7 @@ async function expireStaleEndOfDayTokens(
          FOR UPDATE SKIP LOCKED`,
         [candidateCounterIds],
       );
+      lockedCounterIds = lockedCtrs.rows.map((r) => r.id);
     }
 
     const lockedSessions = await client.query<{ id: string }>(
@@ -656,6 +688,8 @@ async function expireStaleEndOfDayTokens(
        INNER JOIN branches b ON b.id = t.branch_id
        WHERE t.id = ANY($1::uuid[])
          AND t.queue_session_id = ANY($2::uuid[])
+         AND (t.appointment_id IS NULL OR t.appointment_id = ANY($4::uuid[]))
+         AND (t.counter_id IS NULL OR t.counter_id = ANY($5::uuid[]))
          AND t.status IN ('booked', 'checked_in', 'waiting', 'called', 'serving')
          AND (
            (t.expires_at IS NOT NULL AND t.expires_at <= $3)
@@ -664,7 +698,7 @@ async function expireStaleEndOfDayTokens(
          )
        ORDER BY t.queue_session_id ASC, t.id ASC
        FOR UPDATE OF t SKIP LOCKED`,
-      [candidateIds, lockedSessionIds, now],
+      [candidateIds, lockedSessionIds, now, lockedAppointmentIds, lockedCounterIds],
     );
 
     if (lockedTokens.rows.length === 0) {

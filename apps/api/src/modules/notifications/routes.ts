@@ -19,11 +19,14 @@ export function registerNotificationRoutes(app: FastifyInstance, ctx: CoreModule
     const { cursor, limit } = paginationQuerySchema.parse(request.query);
 
     const conditions = [eq(notifications.userId, auth.userId)];
+    if (auth.activeTenantOrgId) {
+      conditions.push(eq(notifications.organisationId, auth.activeTenantOrgId));
+    }
 
     if (cursor) {
       const decoded = decodeCursor<{ createdAt: string; id: string }>(cursor);
       const dt = new Date(decoded.createdAt);
-      if (Number.isNaN(dt.getTime()) || typeof decoded.id !== 'string') {
+      if (Number.isNaN(dt.getTime()) || !uuidSchema.safeParse(decoded.id).success) {
         throw new AppError(400, ERROR_CODES.INVALID_CURSOR, 'Invalid notification cursor');
       }
       conditions.push(
@@ -76,7 +79,15 @@ export function registerNotificationRoutes(app: FastifyInstance, ctx: CoreModule
       const [updated] = await db
         .update(notifications)
         .set({ status: 'read', readAt: now, updatedAt: now })
-        .where(and(eq(notifications.id, notificationId), eq(notifications.userId, auth.userId)))
+        .where(
+          and(
+            eq(notifications.id, notificationId),
+            eq(notifications.userId, auth.userId),
+            ...(auth.activeTenantOrgId
+              ? [eq(notifications.organisationId, auth.activeTenantOrgId)]
+              : []),
+          ),
+        )
         .returning();
 
       if (!updated) {

@@ -77,6 +77,12 @@ describe('expiry & no-show sweep helpers', () => {
     const client: PoolClientLike = {
       query: vi.fn(async (sql: string) => {
         executedSql.push(sql);
+        if (sql.includes('FROM appointments') && sql.includes('FOR UPDATE SKIP LOCKED') && !sql.includes('appointments a')) {
+          return makeQueryResult([{ id: 'appt-checked-1' }]);
+        }
+        if (sql.includes('FROM counters') && sql.includes('FOR UPDATE SKIP LOCKED')) {
+          return makeQueryResult([{ id: 'ctr-1' }]);
+        }
         if (sql.includes('FROM slot_buckets')) {
           return makeQueryResult([{ id: 'bucket-1' }]);
         }

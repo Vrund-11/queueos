@@ -27,6 +27,7 @@ describe('API client and in-memory auth token handling', () => {
     configureApiAuth(
       () => 'mem-jwt-123',
       async () => null,
+      () => 'org-tenant-1',
     );
 
     const res = await apiFetch<{ ok: boolean }>('/api/v1/walk-ins', {
@@ -39,6 +40,7 @@ describe('API client and in-memory auth token handling', () => {
     expect(capturedInit?.credentials).toBe('include');
     const headers = capturedInit?.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer mem-jwt-123');
+    expect(headers['X-Tenant-Org-Id']).toBe('org-tenant-1');
     expect(headers['Idempotency-Key']).toBe('wi-1234567890abcdef');
   });
 

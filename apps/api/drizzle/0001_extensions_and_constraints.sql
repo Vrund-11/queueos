@@ -71,6 +71,17 @@ ALTER TABLE "appointments"
   WHERE ("status" IN ('booked', 'checked_in') AND "slot_capacity_snapshot" = 1);
 --> statement-breakpoint
 
+-- Prevent overlapping active slot buckets per (branch, service)
+ALTER TABLE "slot_buckets"
+  ADD CONSTRAINT "slot_buckets_no_overlap_active"
+  EXCLUDE USING gist (
+    "branch_id" WITH =,
+    "service_id" WITH =,
+    tstzrange("slot_start", "slot_end", '[)') WITH &&
+  )
+  WHERE ("booked_count" > 0);
+--> statement-breakpoint
+
 ALTER TABLE "queue_sessions"
   ADD CONSTRAINT "chk_queue_sessions_status" CHECK ("status" IN ('open', 'paused', 'closed')),
   ADD CONSTRAINT "chk_queue_sessions_current_seq" CHECK ("current_sequence" >= 0);

@@ -1,10 +1,9 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { ERROR_CODES } from '@queueos/contracts';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Database } from '../db/client.js';
 import { idempotencyKeys } from '../db/schema/index.js';
-import { truncateIpPrefix } from '../plugins/auth.js';
 import { AppError } from './errors.js';
 
 export type DbTx = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -65,12 +64,16 @@ export function extractIdempotencyKey(
   return trimmed;
 }
 
-export function deriveIdempotencyScopeKey(request: FastifyRequest): string {
+export function deriveIdempotencyScopeKey(
+  request: FastifyRequest,
+  hmacSecret: string,
+): string {
   if (request.auth) {
-    return `user:${request.auth.userId}`;
+    return `user:${request.auth.userId}:${request.auth.activeTenantOrgId ?? 'global'}`;
   }
-  const ipPrefix = truncateIpPrefix(request.ip) ?? request.ip ?? 'unknown';
-  return `anon:${ipPrefix}`;
+  const rawIp = request.ip || 'unknown';
+  const ipHmac = createHmac('sha256', hmacSecret).update(rawIp).digest('hex');
+  return `anon:${ipHmac}`;
 }
 
 export interface IdempotentExecutionResult<T> {

@@ -39,6 +39,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isBootstrapping, setIsBootstrapping] = useState(true);
 
   const tokenRef = useRef<string | null>(null);
+  const activeOrgIdRef = useRef<string | null>(null);
   const refreshInFlightRef = useRef<Promise<string | null> | null>(null);
 
   const applyAuthSession = useCallback((res: AuthResponse) => {
@@ -47,15 +48,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(res.user);
     setMemberships(res.memberships);
     setActiveMembershipId((prev) => {
-      if (prev && res.memberships.some((m) => m.id === prev && m.status === 'active')) {
-        return prev;
-      }
-      return res.memberships.find((m) => m.status === 'active')?.id ?? null;
+      const nextId =
+        prev && res.memberships.some((m) => m.id === prev && m.status === 'active')
+          ? prev
+          : (res.memberships.find((m) => m.status === 'active')?.id ?? null);
+      const activeM = res.memberships.find((m) => m.id === nextId);
+      activeOrgIdRef.current = activeM?.organisationId ?? null;
+      return nextId;
     });
   }, []);
 
   const clearAuthSession = useCallback(() => {
     tokenRef.current = null;
+    activeOrgIdRef.current = null;
     setAccessToken(null);
     setUser(null);
     setMemberships([]);
@@ -85,7 +90,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [applyAuthSession, clearAuthSession]);
 
   useEffect(() => {
-    configureApiAuth(() => tokenRef.current, refreshSession);
+    configureApiAuth(
+      () => tokenRef.current,
+      refreshSession,
+      () => activeOrgIdRef.current,
+    );
   }, [refreshSession]);
 
   useEffect(() => {
@@ -144,6 +153,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       null
     );
   }, [memberships, activeMembershipId]);
+
+  useEffect(() => {
+    activeOrgIdRef.current = activeMembership?.organisationId ?? null;
+  }, [activeMembership?.organisationId]);
 
   const value = useMemo<AuthContextValue>(
     () => ({

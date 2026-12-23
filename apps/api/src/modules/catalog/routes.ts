@@ -13,19 +13,23 @@ import {
   updateServiceSchema,
   uuidSchema,
 } from '@queueos/contracts';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CoreModulesContext } from '../../app.js';
 import {
+  appointments,
   branches,
   counterServices,
   counters,
   holidays,
+  invitations,
   memberships,
   operatingHours,
+  outboxEvents,
   queuePolicies,
   services,
+  tokens,
   users,
 } from '../../db/schema/index.js';
 import {
@@ -34,7 +38,11 @@ import {
 } from '../../lib/auth-helpers.js';
 import { AppError } from '../../lib/errors.js';
 import { getPgErrorCode } from '../../lib/queue-tx.js';
-import { createAuthenticatePreHandler } from '../../plugins/auth.js';
+import {
+  createAuthenticatePreHandler,
+  generateOpaqueToken,
+  sha256Hex,
+} from '../../plugins/auth.js';
 
 const branchParamSchema = z.object({ branchId: uuidSchema });
 const serviceParamSchema = z.object({ serviceId: uuidSchema });
@@ -42,6 +50,7 @@ const counterParamSchema = z.object({ counterId: uuidSchema });
 const holidayParamSchema = z.object({ holidayId: uuidSchema });
 const policyParamSchema = z.object({ policyId: uuidSchema });
 const membershipParamSchema = z.object({ membershipId: uuidSchema });
+const invitationParamSchema = z.object({ invitationId: uuidSchema });
 
 const countersQuerySchema = z.object({ branchId: uuidSchema.optional() });
 const holidaysQuerySchema = z.object({ branchId: uuidSchema.optional() });
@@ -52,13 +61,17 @@ const createQueuePolicySchema = updateQueuePolicySchema.extend({
   serviceId: uuidSchema.nullable().optional(),
 });
 
-const createMembershipSchema = z
+const createMembershipOrInviteSchema = z
   .object({
-    userId: uuidSchema,
+    email: z.string().trim().toLowerCase().email().max(254).optional(),
+    userId: uuidSchema.optional(),
     branchId: uuidSchema.nullable().optional(),
     role: z.enum(ROLE_ENUM),
   })
-  .strict();
+  .strict()
+  .refine((v) => v.email !== undefined || v.userId !== undefined, {
+    message: 'email is required',
+  });
 
 const updateMembershipSchema = z
   .object({
@@ -233,6 +246,34 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
 
     resolveActorRoleForScope(auth, existing.organisationId, null, ['org_admin']);
 
+    const changingSlotDuration =
+      body.slotDurationMinutes !== undefined &&
+      body.slotDurationMinutes !== existing.slotDurationMinutes;
+    const changingSlotCapacity =
+      body.slotCapacity !== undefined && body.slotCapacity !== existing.slotCapacity;
+
+    if (changingSlotDuration || changingSlotCapacity) {
+      const [futureBooking] = await db
+        .select({ id: appointments.id })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.serviceId, existing.id),
+            inArray(appointments.status, ['booked', 'checked_in']),
+            gt(appointments.slotEnd, new Date()),
+          ),
+        )
+        .limit(1);
+
+      if (futureBooking) {
+        throw new AppError(
+          409,
+          ERROR_CODES.INVALID_TRANSITION,
+          'Cannot modify slotDurationMinutes or slotCapacity while active future bookings exist',
+        );
+      }
+    }
+
     try {
       const [updated] = await db
         .update(services)
@@ -313,6 +354,72 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
       .from(counterServices)
       .where(eq(counterServices.organisationId, orgId));
 
+    const orgServices = await db
+      .select({ id: services.id, name: services.name, code: services.code })
+      .from(services)
+      .where(and(eq(services.organisationId, orgId), isNull(services.deletedAt)));
+    const serviceMap = new Map(orgServices.map((s) => [s.id, s]));
+
+    const activeTokenIds = rows
+      .map((c) => c.activeTokenId)
+      .filter((id): id is string => typeof id === 'string');
+
+    const activeTokenRows =
+      activeTokenIds.length > 0
+        ? await db
+            .select({
+              id: tokens.id,
+              displayCode: tokens.displayCode,
+              serviceId: tokens.serviceId,
+              serviceName: services.name,
+              serviceCode: services.code,
+              queueSessionId: tokens.queueSessionId,
+              source: tokens.source,
+              status: tokens.status,
+              priority: tokens.priority,
+              priorityReason: tokens.priorityReason,
+              requeueCount: tokens.requeueCount,
+              counterId: tokens.counterId,
+              calledAt: tokens.calledAt,
+              servingAt: tokens.servingAt,
+              createdAt: tokens.createdAt,
+              version: tokens.version,
+            })
+            .from(tokens)
+            .innerJoin(services, eq(tokens.serviceId, services.id))
+            .where(inArray(tokens.id, activeTokenIds))
+        : [];
+    const activeTokenMap = new Map(
+      activeTokenRows.map((t) => [
+        t.id,
+        {
+          ...t,
+          calledAt: t.calledAt?.toISOString() ?? null,
+          servingAt: t.servingAt?.toISOString() ?? null,
+          createdAt: t.createdAt.toISOString(),
+        },
+      ]),
+    );
+
+    const branchIds = [...new Set(rows.map((c) => c.branchId))];
+    const policyRows =
+      branchIds.length > 0
+        ? await db
+            .select({
+              branchId: queuePolicies.branchId,
+              noShowGraceSeconds: queuePolicies.noShowGraceSeconds,
+            })
+            .from(queuePolicies)
+            .where(
+              and(
+                inArray(queuePolicies.branchId, branchIds),
+                isNull(queuePolicies.serviceId),
+                eq(queuePolicies.active, true),
+              ),
+            )
+        : [];
+    const graceByBranch = new Map(policyRows.map((p) => [p.branchId, p.noShowGraceSeconds]));
+
     const servicesByCounter = new Map<string, string[]>();
     for (const link of svcLinks) {
       const list = servicesByCounter.get(link.counterId) ?? [];
@@ -321,10 +428,19 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
     }
 
     return reply.status(200).send({
-      data: rows.map((c) => ({
-        ...c,
-        serviceIds: servicesByCounter.get(c.id) ?? [],
-      })),
+      data: rows.map((c) => {
+        const sIds = servicesByCounter.get(c.id) ?? [];
+        const boundServices = sIds
+          .map((id) => serviceMap.get(id))
+          .filter((s): s is { id: string; name: string; code: string } => Boolean(s));
+        return {
+          ...c,
+          serviceIds: sIds,
+          services: boundServices,
+          activeToken: c.activeTokenId ? (activeTokenMap.get(c.activeTokenId) ?? null) : null,
+          noShowGraceSeconds: graceByBranch.get(c.branchId) ?? 180,
+        };
+      }),
     });
   });
 
@@ -415,6 +531,26 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
 
     if (body.status === 'closed' && existing.activeTokenId !== null) {
       throw new AppError(409, ERROR_CODES.COUNTER_BUSY, 'Cannot close counter while holding an active token');
+    }
+
+    if (body.assignedUserId !== undefined && body.assignedUserId !== null) {
+      const [memberRow] = await db
+        .select({ id: memberships.id })
+        .from(memberships)
+        .innerJoin(users, eq(memberships.userId, users.id))
+        .where(
+          and(
+            eq(memberships.userId, body.assignedUserId),
+            eq(memberships.organisationId, existing.organisationId),
+            eq(memberships.status, 'active'),
+            eq(users.status, 'active'),
+            isNull(users.deletedAt),
+          ),
+        )
+        .limit(1);
+      if (!memberRow) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Assigned user not found in organisation');
+      }
     }
 
     if (body.serviceIds) {
@@ -524,7 +660,15 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
         .where(eq(operatingHours.branchId, branch.id))
         .orderBy(asc(operatingHours.weekday));
 
-      return reply.status(200).send({ data: rows });
+      return reply.status(200).send({
+        data: rows.map((r) => ({
+          weekday: r.weekday,
+          isClosed: r.isClosed,
+          opensAt: r.opensAt ? r.opensAt.slice(0, 5) : null,
+          closesAt: r.closesAt ? r.closesAt.slice(0, 5) : null,
+          breakPeriods: r.breakPeriodsJson ?? [],
+        })),
+      });
     },
   );
 
@@ -585,7 +729,15 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
         .where(eq(operatingHours.branchId, branch.id))
         .orderBy(asc(operatingHours.weekday));
 
-      return reply.status(200).send({ data: updated });
+      return reply.status(200).send({
+        data: updated.map((r) => ({
+          weekday: r.weekday,
+          isClosed: r.isClosed,
+          opensAt: r.opensAt ? r.opensAt.slice(0, 5) : null,
+          closesAt: r.closesAt ? r.closesAt.slice(0, 5) : null,
+          breakPeriods: r.breakPeriodsJson ?? [],
+        })),
+      });
     },
   );
 
@@ -881,17 +1033,7 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
     const orgId = requireActiveTenantOrgId(auth);
     resolveActorRoleForScope(auth, orgId, null, ['org_admin']);
 
-    const body = createMembershipSchema.parse(request.body);
-
-    const [targetUser] = await db
-      .select({ id: users.id, isPlatformAdmin: users.isPlatformAdmin })
-      .from(users)
-      .where(and(eq(users.id, body.userId), isNull(users.deletedAt)))
-      .limit(1);
-
-    if (!targetUser || targetUser.isPlatformAdmin) {
-      throw new AppError(404, ERROR_CODES.NOT_FOUND, 'User not found');
-    }
+    const body = createMembershipOrInviteSchema.parse(request.body);
 
     if (body.branchId) {
       const [branch] = await db
@@ -910,26 +1052,181 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
       }
     }
 
-    try {
-      const [created] = await db
-        .insert(memberships)
+    // Direct userId enrollment is restricted to platform_admin override; org_admin must invite by email
+    if (body.userId && !body.email) {
+      if (!auth.isPlatformAdmin) {
+        throw new AppError(
+          403,
+          ERROR_CODES.FORBIDDEN,
+          'Direct membership enrollment without user consent is forbidden; send an email invitation instead',
+        );
+      }
+
+      const [targetUser] = await db
+        .select({ id: users.id, isPlatformAdmin: users.isPlatformAdmin })
+        .from(users)
+        .where(and(eq(users.id, body.userId), isNull(users.deletedAt)))
+        .limit(1);
+
+      if (!targetUser || targetUser.isPlatformAdmin) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'User not found');
+      }
+
+      try {
+        const [created] = await db
+          .insert(memberships)
+          .values({
+            userId: body.userId,
+            organisationId: orgId,
+            branchId: body.branchId ?? null,
+            role: body.role,
+            status: 'active',
+          })
+          .returning();
+
+        return reply.status(201).send({ membership: created });
+      } catch (err) {
+        if (getPgErrorCode(err) === '23505') {
+          throw new AppError(409, ERROR_CODES.VALIDATION_ERROR, 'Active membership already exists');
+        }
+        throw err;
+      }
+    }
+
+    const emailLower = body.email!.toLowerCase();
+    const [targetPlatform] = await db
+      .select({ isPlatformAdmin: users.isPlatformAdmin })
+      .from(users)
+      .where(and(eq(users.email, emailLower), isNull(users.deletedAt)))
+      .limit(1);
+    if (targetPlatform?.isPlatformAdmin) {
+      throw new AppError(
+        403,
+        ERROR_CODES.FORBIDDEN,
+        'Platform administrators cannot be invited to tenant organisations',
+      );
+    }
+
+    const rawToken = generateOpaqueToken(24);
+    const tokenHash = sha256Hex(rawToken);
+    const expiresAt = new Date(Date.now() + 7 * 86_400_000);
+    const acceptUrl = `${env.WEB_ORIGIN.replace(/\/+$/, '')}/invitations/accept?token=${rawToken}`;
+
+    const createdInvite = await db.transaction(async (tx) => {
+      const [invite] = await tx
+        .insert(invitations)
         .values({
-          userId: body.userId,
           organisationId: orgId,
           branchId: body.branchId ?? null,
+          email: emailLower,
           role: body.role,
-          status: 'active',
+          tokenHash,
+          invitedByUserId: auth.userId,
+          expiresAt,
         })
-        .returning();
+        .returning({
+          id: invitations.id,
+          organisationId: invitations.organisationId,
+          branchId: invitations.branchId,
+          email: invitations.email,
+          role: invitations.role,
+          expiresAt: invitations.expiresAt,
+          createdAt: invitations.createdAt,
+        });
 
-      return reply.status(201).send({ membership: created });
-    } catch (err) {
-      if (getPgErrorCode(err) === '23505') {
-        throw new AppError(409, ERROR_CODES.VALIDATION_ERROR, 'Active membership already exists');
-      }
-      throw err;
-    }
+      await tx.insert(outboxEvents).values({
+        organisationId: orgId,
+        eventType: 'membership.invited',
+        aggregateType: 'invitation',
+        aggregateId: invite!.id,
+        payloadJson: {
+          invitationId: invite!.id,
+          email: emailLower,
+          role: body.role,
+          branchId: body.branchId ?? null,
+          ...(env.NODE_ENV !== 'production' ? { invitationToken: rawToken, acceptUrl } : {}),
+          publishSse: false,
+        },
+      });
+
+      return invite!;
+    });
+
+    return reply.status(201).send({
+      invitation: {
+        ...createdInvite,
+        expiresAt: createdInvite.expiresAt.toISOString(),
+        createdAt: createdInvite.createdAt.toISOString(),
+      },
+      ...(env.NODE_ENV !== 'production' ? { invitationToken: rawToken, acceptUrl } : {}),
+    });
   });
+
+  app.get('/api/v1/invitations', { preHandler: [authenticate] }, async (request, reply) => {
+    const auth = request.auth!;
+    const orgId = requireActiveTenantOrgId(auth);
+    resolveActorRoleForScope(auth, orgId, null, ['org_admin', 'branch_manager']);
+
+    const rows = await db
+      .select({
+        id: invitations.id,
+        organisationId: invitations.organisationId,
+        branchId: invitations.branchId,
+        email: invitations.email,
+        role: invitations.role,
+        expiresAt: invitations.expiresAt,
+        acceptedAt: invitations.acceptedAt,
+        revokedAt: invitations.revokedAt,
+        createdAt: invitations.createdAt,
+      })
+      .from(invitations)
+      .where(
+        and(
+          eq(invitations.organisationId, orgId),
+          isNull(invitations.acceptedAt),
+          isNull(invitations.revokedAt),
+        ),
+      )
+      .orderBy(desc(invitations.createdAt));
+
+    return reply.status(200).send({
+      data: rows.map((r) => ({
+        ...r,
+        expiresAt: r.expiresAt.toISOString(),
+        createdAt: r.createdAt.toISOString(),
+      })),
+    });
+  });
+
+  app.delete(
+    '/api/v1/invitations/:invitationId',
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const orgId = requireActiveTenantOrgId(auth);
+      resolveActorRoleForScope(auth, orgId, null, ['org_admin']);
+      const { invitationId } = invitationParamSchema.parse(request.params);
+
+      const [updated] = await db
+        .update(invitations)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(invitations.id, invitationId),
+            eq(invitations.organisationId, orgId),
+            isNull(invitations.acceptedAt),
+            isNull(invitations.revokedAt),
+          ),
+        )
+        .returning({ id: invitations.id });
+
+      if (!updated) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Invitation not found');
+      }
+
+      return reply.status(200).send({ ok: true });
+    },
+  );
 
   app.patch(
     '/api/v1/memberships/:membershipId',

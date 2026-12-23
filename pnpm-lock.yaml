@@ -214,6 +214,9 @@ importers:
       '@queueos/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      bullmq:
+        specifier: ^5.49.1
+        version: 5.81.6(supports-color@7.2.0)
       drizzle-orm:
         specifier: ^0.45.2
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)

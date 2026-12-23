@@ -1,5 +1,9 @@
-import type { SseFramePayload } from '@queueos/contracts';
+import { ERROR_CODES, type SseFramePayload } from '@queueos/contracts';
 import type { Redis } from 'ioredis';
+import { AppError } from './errors.js';
+
+export const DEFAULT_MAX_PUBLIC_SSE_PER_IP = 20;
+export const DEFAULT_MAX_PUBLIC_SSE_GLOBAL = 1000;
 
 export function sseChannelForSession(queueSessionId: string): string {
   return `queueos:sse:${queueSessionId}`;
@@ -16,6 +20,43 @@ type LocalSseListener = (event: EmittedSseEvent) => void;
 
 const localListeners = new Map<string, Set<LocalSseListener>>();
 const activeClosers = new Set<() => void>();
+const publicSsePerIp = new Map<string, number>();
+let publicSseGlobalCount = 0;
+
+export function acquirePublicSseSlot(
+  ip: string,
+  limits: { maxPerIp?: number; maxGlobal?: number } = {},
+): () => void {
+  const maxPerIp = limits.maxPerIp ?? DEFAULT_MAX_PUBLIC_SSE_PER_IP;
+  const maxGlobal = limits.maxGlobal ?? DEFAULT_MAX_PUBLIC_SSE_GLOBAL;
+  const key = ip || 'unknown';
+  const currentIpCount = publicSsePerIp.get(key) ?? 0;
+
+  if (currentIpCount >= maxPerIp || publicSseGlobalCount >= maxGlobal) {
+    throw new AppError(
+      429,
+      ERROR_CODES.RATE_LIMITED,
+      'Too many active public SSE connections',
+      { maxPerIp, maxGlobal },
+    );
+  }
+
+  publicSsePerIp.set(key, currentIpCount + 1);
+  publicSseGlobalCount += 1;
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    publicSseGlobalCount = Math.max(0, publicSseGlobalCount - 1);
+    const remaining = (publicSsePerIp.get(key) ?? 1) - 1;
+    if (remaining <= 0) {
+      publicSsePerIp.delete(key);
+    } else {
+      publicSsePerIp.set(key, remaining);
+    }
+  };
+}
 
 export function subscribeLocalSession(
   queueSessionId: string,

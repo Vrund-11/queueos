@@ -50,9 +50,12 @@ function sanitizeRequestUrl(url: string): string {
 export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstance> {
   loadDotEnvFile();
   const env = options.env ?? loadEnv(options.envOverrides);
-  const dbClient = options.dbClient ?? createDbClient(env.DATABASE_URL);
+  const dbClient =
+    options.dbClient ??
+    createDbClient(env.DATABASE_URL, { ssl: env.NODE_ENV === 'production' });
   const ownsDb = options.dbClient === undefined;
 
+  const useRedisTls = env.NODE_ENV === 'production' || env.REDIS_URL.startsWith('rediss://');
   const redis =
     options.redis !== undefined
       ? options.redis
@@ -60,15 +63,29 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
           lazyConnect: true,
           maxRetriesPerRequest: 1,
           enableOfflineQueue: false,
+          connectTimeout: 2000,
+          ...(useRedisTls ? { tls: { rejectUnauthorized: true } } : {}),
         });
   const ownsRedis = options.redis === undefined && redis !== null;
+  if (ownsRedis && redis) {
+    redis.on('error', () => undefined);
+  }
 
   const loggerOptions = createLoggerOptions(env);
 
+  const trustProxy: boolean | ((address: string, hop: number) => boolean) =
+    typeof env.TRUST_PROXY === 'number'
+      ? env.TRUST_PROXY <= 0
+        ? false
+        : (_addr: string, hop: number) => hop < Number(env.TRUST_PROXY)
+      : env.TRUST_PROXY;
+
   const app = Fastify({
+    trustProxy,
     logger: {
       ...loggerOptions,
       serializers: {
+        ...loggerOptions.serializers,
         req(request) {
           return {
             method: request.method,
@@ -81,7 +98,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
     bodyLimit: 65_536, // 64 KiB max JSON body
     genReqId(req) {
       const header = req.headers['x-request-id'];
-      return typeof header === 'string' && header.trim().length > 0 ? header.trim() : randomUUID();
+      const trimmed = typeof header === 'string' ? header.trim() : '';
+      return /^[A-Za-z0-9._-]{1,128}$/.test(trimmed) ? trimmed : randomUUID();
     },
   });
 
@@ -93,7 +111,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
   app.setErrorHandler(registerErrorHandler);
 
   await app.register(helmet, {
-    contentSecurityPolicy: env.NODE_ENV === 'production',
+    contentSecurityPolicy:
+      env.NODE_ENV === 'production'
+        ? {
+            directives: {
+              defaultSrc: ["'self'"],
+              scriptSrc: ["'self'"],
+              styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+              fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+              imgSrc: ["'self'", 'data:'],
+              connectSrc: ["'self'"],
+            },
+          }
+        : false,
   });
 
   await app.register(cors, {
@@ -103,6 +133,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
 
   await app.register(cookie);
 
+  if (redis && redis.status === 'wait') {
+    await redis.connect().catch((err) => {
+      app.log.warn({ err }, 'Redis unavailable during buildApp; rate-limit falls back to memory');
+    });
+  }
+
   if (options.enableRateLimit !== false) {
     await app.register(rateLimit, {
       max: env.RATE_LIMIT_MAX,
@@ -111,28 +147,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
     });
   }
 
-  await app.register(swagger, {
-    openapi: {
-      info: {
-        title: 'QueueOS API',
-        version: '0.1.0',
-        description: 'Multi-tenant appointment scheduling and walk-in token-management engine',
-      },
-      components: {
-        securitySchemes: {
-          bearerAuth: {
-            type: 'http',
-            scheme: 'bearer',
-            bearerFormat: 'JWT',
+  if (env.NODE_ENV !== 'production') {
+    await app.register(swagger, {
+      openapi: {
+        info: {
+          title: 'QueueOS API',
+          version: '0.1.0',
+          description: 'Multi-tenant appointment scheduling and walk-in token-management engine',
+        },
+        components: {
+          securitySchemes: {
+            bearerAuth: {
+              type: 'http',
+              scheme: 'bearer',
+              bearerFormat: 'JWT',
+            },
           },
         },
       },
-    },
-  });
+    });
 
-  await app.register(swaggerUi, {
-    routePrefix: '/docs',
-  });
+    await app.register(swaggerUi, {
+      routePrefix: '/docs',
+    });
+  }
 
   const healthHandler = async () => ({ status: 'ok' as const });
   const readyHandler = async (_request: unknown, reply: { status: (code: number) => { send: (body: unknown) => unknown } }) => {

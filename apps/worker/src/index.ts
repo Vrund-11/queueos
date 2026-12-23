@@ -63,13 +63,18 @@ export interface WorkerRuntime {
   close: () => Promise<void>;
 }
 
-function createBullConnectionOptions(redisUrl: string): {
+function createBullConnectionOptions(
+  redisUrl: string,
+  useTls: boolean,
+): {
   url: string;
   maxRetriesPerRequest: null;
+  tls?: { rejectUnauthorized: boolean };
 } {
   return {
     url: redisUrl,
     maxRetriesPerRequest: null,
+    ...(useTls ? { tls: { rejectUnauthorized: true } } : {}),
   };
 }
 
@@ -144,25 +149,35 @@ export function createWorkerRuntime(
 
   loadDotEnvFile();
   const env = loadEnv(options.envOverrides);
+  const isProd = env.NODE_ENV === 'production';
+  const useRedisTls = isProd || env.REDIS_URL.startsWith('rediss://');
   const logger = options.logger ?? createWorkerLogger(env);
-  const pool = options.pool ?? createPgPool(env.DATABASE_URL);
+  const pool = options.pool ?? createPgPool(env.DATABASE_URL, { ssl: isProd });
 
   const redis =
     options.redis ??
     new Redis(env.REDIS_URL, {
       maxRetriesPerRequest: null,
       lazyConnect: true,
+      ...(useRedisTls ? { tls: { rejectUnauthorized: true } } : {}),
     });
+  if (!options.redis) {
+    redis.on('error', () => undefined);
+  }
 
   const mailer =
     options.mailer ??
     nodemailer.createTransport({
       host: env.SMTP_HOST,
       port: env.SMTP_PORT,
-      secure: false,
+      secure: env.SMTP_SECURE,
+      ...(env.SMTP_USER && env.SMTP_PASS
+        ? { auth: { user: env.SMTP_USER, pass: env.SMTP_PASS } }
+        : {}),
+      ...(isProd ? { tls: { rejectUnauthorized: true } } : {}),
     });
 
-  const connection = createBullConnectionOptions(env.REDIS_URL);
+  const connection = createBullConnectionOptions(env.REDIS_URL, useRedisTls);
 
   const queues: Record<WorkerQueueName, Queue> = {
     'outbox-relay': new Queue('outbox-relay', { connection, defaultJobOptions: DEFAULT_JOB_OPTIONS }),

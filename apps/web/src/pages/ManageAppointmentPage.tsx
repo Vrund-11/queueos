@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { CalendarClock, CheckCircle2, XCircle } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AppShell, ErrorAlert, SkeletonCard } from '../components/ui.js';
 import { queueApi, type AvailabilitySlot } from '../lib/api.js';
 import { formatSlotTime, todayIsoDate } from '../lib/format.js';
@@ -9,12 +9,14 @@ import { createIdempotencyKey } from '../lib/idempotency.js';
 
 export default function ManageAppointmentPage() {
   const { manageToken } = useParams<{ manageToken: string }>();
+  const navigate = useNavigate();
   const [branchId, setBranchId] = useState('');
   const [serviceId, setServiceId] = useState('');
   const [date, setDate] = useState(() => todayIsoDate());
   const [selectedSlot, setSelectedSlot] = useState<AvailabilitySlot | null>(null);
   const [reason, setReason] = useState('');
   const [resultMessage, setResultMessage] = useState<string | null>(null);
+  const dateTouchedRef = useRef(false);
 
   const cancelKeyRef = useRef(createIdempotencyKey('cn'));
   const rescheduleKeyRef = useRef(createIdempotencyKey('rs'));
@@ -25,6 +27,13 @@ export default function ManageAppointmentPage() {
   });
 
   const activeBranchId = branchId || branchesQuery.data?.[0]?.id || '';
+  const activeBranch = branchesQuery.data?.find((b) => b.id === activeBranchId) ?? null;
+
+  useEffect(() => {
+    if (activeBranch && !dateTouchedRef.current) {
+      setDate(todayIsoDate(activeBranch.timezone));
+    }
+  }, [activeBranch]);
 
   const servicesQuery = useQuery({
     queryKey: ['public-services', activeBranchId],
@@ -59,9 +68,14 @@ export default function ManageAppointmentPage() {
         rescheduleKeyRef.current,
       );
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       setResultMessage('Appointment rescheduled atomically to the new time slot.');
       rescheduleKeyRef.current = createIdempotencyKey('rs');
+      const nextUrl = typeof res?.manageUrl === 'string' ? res.manageUrl : null;
+      const nextToken = nextUrl?.split('/manage/').pop();
+      if (nextToken) {
+        navigate(`/manage/${encodeURIComponent(nextToken)}`, { replace: true });
+      }
     },
   });
 
@@ -113,6 +127,7 @@ export default function ManageAppointmentPage() {
               onChange={(e) => {
                 setBranchId(e.target.value);
                 setSelectedSlot(null);
+                rescheduleKeyRef.current = createIdempotencyKey('rs');
               }}
               className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
             >
@@ -129,6 +144,7 @@ export default function ManageAppointmentPage() {
               onChange={(e) => {
                 setServiceId(e.target.value);
                 setSelectedSlot(null);
+                rescheduleKeyRef.current = createIdempotencyKey('rs');
               }}
               className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
             >
@@ -144,8 +160,10 @@ export default function ManageAppointmentPage() {
               type="date"
               value={date}
               onChange={(e) => {
+                dateTouchedRef.current = true;
                 setDate(e.target.value);
                 setSelectedSlot(null);
+                rescheduleKeyRef.current = createIdempotencyKey('rs');
               }}
               className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 font-heading text-sm tabular-nums"
             />
@@ -165,7 +183,10 @@ export default function ManageAppointmentPage() {
                       key={slot.slotStartUtc}
                       type="button"
                       disabled={disabled}
-                      onClick={() => setSelectedSlot(slot)}
+                      onClick={() => {
+                        setSelectedSlot(slot);
+                        rescheduleKeyRef.current = createIdempotencyKey('rs');
+                      }}
                       className={`min-h-14 rounded-lg border p-2.5 text-left text-xs ${
                         disabled
                           ? 'cursor-not-allowed border-[#E2E8F0] bg-[#F1F5F9] opacity-60'
@@ -193,7 +214,11 @@ export default function ManageAppointmentPage() {
               id="manage-reason"
               type="text"
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                setReason(e.target.value);
+                cancelKeyRef.current = createIdempotencyKey('cn');
+                rescheduleKeyRef.current = createIdempotencyKey('rs');
+              }}
               placeholder="Schedule conflict"
               className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
             />

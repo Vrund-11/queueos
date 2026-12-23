@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  analyticsRangeQuerySchema,
   createBranchSchema,
+  isoDateSchema,
   publicTokenStatusSchema,
   sseFramePayloadSchema,
 } from '../index.js';
@@ -62,5 +64,22 @@ describe('contracts schemas', () => {
       occurredAt: '2026-11-01T10:15:02.114Z',
     });
     expect(frame.success).toBe(true);
+  });
+
+  it('rejects impossible calendar dates and >92 day or inverted analytics ranges', () => {
+    expect(isoDateSchema.safeParse('2026-02-29').success).toBe(false);
+    expect(isoDateSchema.safeParse('2024-02-29').success).toBe(true);
+    expect(isoDateSchema.safeParse('2026-13-01').success).toBe(false);
+
+    const branchId = '0195f199-0001-7000-8000-000000000001';
+    expect(
+      analyticsRangeQuerySchema.safeParse({ branchId, from: '2026-05-10', to: '2026-05-01' }).success,
+    ).toBe(false);
+    expect(
+      analyticsRangeQuerySchema.safeParse({ branchId, from: '2026-01-01', to: '2026-05-01' }).success,
+    ).toBe(false);
+    expect(
+      analyticsRangeQuerySchema.safeParse({ branchId, from: '2026-01-01', to: '2026-04-03' }).success,
+    ).toBe(true);
   });
 });

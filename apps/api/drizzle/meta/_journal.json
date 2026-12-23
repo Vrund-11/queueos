@@ -15,6 +15,13 @@
       "when": 1797958090962,
       "tag": "0001_extensions_and_constraints",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797958095000,
+      "tag": "0002_slot_buckets_no_overlap",
+      "breakpoints": true
     }
   ]
 }

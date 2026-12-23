@@ -27,6 +27,7 @@ import {
   slotBuckets,
   tokens,
 } from '../../db/schema/index.js';
+import { resolveActorRoleForScope, resolveOptionalAuth } from '../../lib/auth-helpers.js';
 import { computeBusinessDate, generateDstSafeSlots, getWeekdayForIsoDate } from '../../lib/dst-slots.js';
 import { AppError } from '../../lib/errors.js';
 import {
@@ -37,6 +38,7 @@ import {
 import { hashPublicToken, toPublicTokenStatusDto } from '../../lib/public-token.js';
 import {
   cancelAppointmentTx,
+  checkInAppointmentTx,
   computeEstimatedWait,
   countTokensAhead,
   createWalkInTx,
@@ -53,6 +55,12 @@ const publicBranchesQuerySchema = z.object({
   organisationId: uuidSchema.optional(),
   organisationSlug: z.string().min(1).max(64).optional(),
 });
+const publicCheckInBodySchema = z
+  .object({
+    confirmationCode: z.string().trim().min(4).max(32),
+    branchId: uuidSchema.optional(),
+  })
+  .strict();
 
 export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesContext): void {
   const { db, env, redis } = ctx;
@@ -280,7 +288,10 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
     },
   );
 
-  app.get('/api/v1/public/branches/:branchId/display', async (request, reply) => {
+  app.get(
+    '/api/v1/public/branches/:branchId/display',
+    { config: { rateLimit: { max: 60, timeWindow: 60_000 } } },
+    async (request, reply) => {
     const { branchId } = branchIdParamSchema.parse(request.params);
     const now = new Date();
 
@@ -399,6 +410,18 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
       };
     });
 
+    const todaySessions = await db
+      .select({ id: queueSessions.id })
+      .from(queueSessions)
+      .where(
+        and(
+          eq(queueSessions.branchId, branch.id),
+          eq(queueSessions.businessDate, businessDate),
+          sql`${queueSessions.status} <> 'closed'`,
+        ),
+      )
+      .orderBy(asc(queueSessions.id));
+
     const board = publicDisplayBoardSchema.parse({
       branchId: branch.id,
       branchName: branch.name,
@@ -406,6 +429,7 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
       nowServing,
       nowCalling,
       services: serviceSummaries,
+      queueSessionIds: todaySessions.map((s) => s.id),
     });
 
     return reply.status(200).send(board);
@@ -517,7 +541,7 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
       const body = createWalkInSchema.parse(request.body);
 
       const { result, emittedEvents } = await createWalkInTx(db, {
-        scopeKey: deriveIdempotencyScopeKey(request),
+        scopeKey: deriveIdempotencyScopeKey(request, env.PUBLIC_TOKEN_HMAC_SECRET),
         method: request.method,
         path: request.routeOptions.url ?? '/api/v1/public/walk-ins',
         idempotencyKey,
@@ -537,57 +561,118 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
     },
   );
 
-  app.post('/api/v1/public/appointments/:manageToken/cancel', async (request, reply) => {
-    const { manageToken } = manageTokenParamSchema.parse(request.params);
-    if (manageToken.length < 20) {
-      throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
-    }
+  app.post(
+    '/api/v1/public/appointments/:manageToken/cancel',
+    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    async (request, reply) => {
+      const { manageToken } = manageTokenParamSchema.parse(request.params);
+      if (manageToken.length < 20) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
+      }
 
-    const body = request.body ? cancelAppointmentSchema.parse(request.body) : {};
-    const manageTokenHash = hashPublicToken(manageToken, env.PUBLIC_TOKEN_HMAC_SECRET);
+      const body = request.body ? cancelAppointmentSchema.parse(request.body) : {};
+      const manageTokenHash = hashPublicToken(manageToken, env.PUBLIC_TOKEN_HMAC_SECRET);
 
-    const outcome = await cancelAppointmentTx(db, {
-      publicManageTokenHash: manageTokenHash,
-      actorRole: 'public',
-      actorUserId: null,
-      reason: body.reason,
-    });
+      const outcome = await cancelAppointmentTx(db, {
+        publicManageTokenHash: manageTokenHash,
+        actorRole: 'public',
+        actorUserId: null,
+        reason: body.reason,
+      });
 
-    await publishSseEvents(redis, outcome.emittedEvents);
-    return reply.status(200).send({
-      appointmentId: outcome.appointmentId,
-      status: outcome.status,
-    });
-  });
+      await publishSseEvents(redis, outcome.emittedEvents);
+      return reply.status(200).send({
+        appointmentId: outcome.appointmentId,
+        status: outcome.status,
+      });
+    },
+  );
 
-  app.post('/api/v1/public/appointments/:manageToken/reschedule', async (request, reply) => {
-    const { manageToken } = manageTokenParamSchema.parse(request.params);
-    if (manageToken.length < 20) {
-      throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
-    }
+  app.post(
+    '/api/v1/public/appointments/:manageToken/reschedule',
+    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    async (request, reply) => {
+      const { manageToken } = manageTokenParamSchema.parse(request.params);
+      if (manageToken.length < 20) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
+      }
 
-    const idempotencyKey = extractIdempotencyKey(request, true)!;
-    const body = rescheduleAppointmentSchema.parse(request.body);
-    const manageTokenHash = hashPublicToken(manageToken, env.PUBLIC_TOKEN_HMAC_SECRET);
+      const idempotencyKey = extractIdempotencyKey(request, true)!;
+      const body = rescheduleAppointmentSchema.parse(request.body);
+      const manageTokenHash = hashPublicToken(manageToken, env.PUBLIC_TOKEN_HMAC_SECRET);
 
-    const result = await rescheduleAppointmentTx(db, {
-      scopeKey: deriveIdempotencyScopeKey(request),
-      method: request.method,
-      path: `/api/v1/public/appointments/${manageTokenHash}/reschedule`,
-      idempotencyKey,
-      rawBody: body,
-      publicManageTokenHash: manageTokenHash,
-      actorRole: 'public',
-      actorUserId: null,
-      newSlotStartUtc: body.newSlotStartUtc,
-      reason: body.reason,
-      publicTokenSecret: env.PUBLIC_TOKEN_HMAC_SECRET,
-    });
+      const result = await rescheduleAppointmentTx(db, {
+        scopeKey: deriveIdempotencyScopeKey(request, env.PUBLIC_TOKEN_HMAC_SECRET),
+        method: request.method,
+        path: `/api/v1/public/appointments/${manageTokenHash}/reschedule`,
+        idempotencyKey,
+        rawBody: body,
+        publicManageTokenHash: manageTokenHash,
+        actorRole: 'public',
+        actorUserId: null,
+        newSlotStartUtc: body.newSlotStartUtc,
+        reason: body.reason,
+        webOrigin: env.WEB_ORIGIN,
+        publicTokenSecret: env.PUBLIC_TOKEN_HMAC_SECRET,
+      });
 
-    return sendIdempotentReply(reply, result);
-  });
+      return sendIdempotentReply(reply, result);
+    },
+  );
 
-  app.get('/api/v1/public/queues/:queueSessionId/summary', async (request, reply) => {
+  app.post(
+    '/api/v1/public/appointments/check-in',
+    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    async (request, reply) => {
+      const auth = await resolveOptionalAuth(request, env, db);
+      const body = publicCheckInBodySchema.parse(request.body);
+
+      const [appt] = await db
+        .select({
+          id: appointments.id,
+          organisationId: appointments.organisationId,
+          branchId: appointments.branchId,
+        })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.confirmationCode, body.confirmationCode.toUpperCase()),
+            ...(body.branchId ? [eq(appointments.branchId, body.branchId)] : []),
+          ),
+        )
+        .limit(1);
+
+      if (!appt) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
+      }
+
+      const actorRole = auth
+        ? resolveActorRoleForScope(auth, appt.organisationId, appt.branchId, [
+            'customer',
+            'receptionist',
+            'branch_manager',
+            'org_admin',
+          ])
+        : 'public';
+
+      const outcome = await checkInAppointmentTx(db, {
+        organisationScopeId: auth && !auth.isPlatformAdmin ? appt.organisationId : null,
+        appointmentId: appt.id,
+        actorRole,
+        actorUserId: auth?.userId ?? null,
+        webOrigin: env.WEB_ORIGIN,
+        publicTokenSecret: env.PUBLIC_TOKEN_HMAC_SECRET,
+      });
+
+      await publishSseEvents(redis, outcome.emittedEvents);
+      return reply.status(200).send(outcome.body);
+    },
+  );
+
+  app.get(
+    '/api/v1/public/queues/:queueSessionId/summary',
+    { config: { rateLimit: { max: 60, timeWindow: 60_000 } } },
+    async (request, reply) => {
     const { queueSessionId } = queueSessionParamSchema.parse(request.params);
 
     const [session] = await db

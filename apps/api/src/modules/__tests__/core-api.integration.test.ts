@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { loadDotEnvFile, loadEnv } from '@queueos/config';
 import { ERROR_CODES } from '@queueos/contracts';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, like, sql } from 'drizzle-orm';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, type AppInstance } from '../../app.js';
@@ -14,6 +14,7 @@ import {
   customers,
   holidays,
   idempotencyKeys,
+  invitations,
   memberships,
   notifications,
   operatingHours,
@@ -330,6 +331,7 @@ describe.skipIf(!hasDb)('QueueOS Core API M2/M3 Integration (Live PG)', () => {
       await db.delete(counters).where(inArray(counters.organisationId, orgIds));
       await db.delete(services).where(inArray(services.organisationId, orgIds));
       await db.delete(memberships).where(inArray(memberships.organisationId, orgIds));
+      await db.delete(invitations).where(inArray(invitations.organisationId, orgIds));
       await db.delete(branches).where(inArray(branches.organisationId, orgIds));
       await db.delete(organisations).where(inArray(organisations.id, orgIds));
     }
@@ -338,7 +340,7 @@ describe.skipIf(!hasDb)('QueueOS Core API M2/M3 Integration (Live PG)', () => {
       const [u] = await db.select({ id: users.id }).from(users).where(eq(users.email, email));
       if (u) {
         await db.delete(refreshSessions).where(eq(refreshSessions.userId, u.id));
-        await db.delete(idempotencyKeys).where(eq(idempotencyKeys.scopeKey, `user:${u.id}`));
+        await db.delete(idempotencyKeys).where(like(idempotencyKeys.scopeKey, `user:${u.id}%`));
         await db.delete(users).where(eq(users.id, u.id));
       }
     }
@@ -1119,5 +1121,164 @@ describe.skipIf(!hasDb)('QueueOS Core API M2/M3 Integration (Live PG)', () => {
     expect(metricsRes.statusCode).toBe(200);
     expect(metricsRes.json().status).toBe('ok');
     expect(sql`1`).toBeDefined();
+  });
+
+  it('enforces email invite flow, counter ownership on requeue/no-show, daily capacity lock, and DLQ attempts reset', async () => {
+    // 1. org_admin cannot directly enroll userId without email invite; must invite via email
+    const directEnroll = await instance.app.inject({
+      method: 'POST',
+      url: '/api/v1/memberships',
+      headers: { authorization: `Bearer ${adminJwt}` },
+      payload: { userId: customerUserId, role: 'receptionist', branchId },
+    });
+    expect(directEnroll.statusCode).toBe(403);
+
+    const inviteEmail = `invite.seam.${randomUUID().slice(0, 8)}@example.test`;
+    const inviteRes = await instance.app.inject({
+      method: 'POST',
+      url: '/api/v1/memberships',
+      headers: { authorization: `Bearer ${adminJwt}` },
+      payload: { email: inviteEmail, role: 'receptionist', branchId },
+    });
+    expect(inviteRes.statusCode).toBe(201);
+    const inviteId = inviteRes.json().invitation.id as string;
+
+    const listInvites = await instance.app.inject({
+      method: 'GET',
+      url: '/api/v1/invitations',
+      headers: { authorization: `Bearer ${adminJwt}` },
+    });
+    expect(listInvites.statusCode).toBe(200);
+    expect(listInvites.json().data.some((i: { id: string }) => i.id === inviteId)).toBe(true);
+
+    const revokeInvite = await instance.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/invitations/${inviteId}`,
+      headers: { authorization: `Bearer ${adminJwt}` },
+    });
+    expect(revokeInvite.statusCode).toBe(200);
+
+    // 2. Counter ownership: agent2 cannot requeue or no-show a token held by counter1 (assigned to agent1)
+    const wiOwn = await instance.app.inject({
+      method: 'POST',
+      url: '/api/v1/walk-ins',
+      headers: {
+        authorization: `Bearer ${receptionJwt}`,
+        'idempotency-key': `own-wi-${randomUUID()}`,
+      },
+      payload: { branchId, serviceId: serviceGenId, customer: { name: 'Ownership Check' } },
+    });
+    expect(wiOwn.statusCode).toBe(201);
+
+    const callOwn = await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/counters/${counter1Id}/call-next`,
+      headers: { authorization: `Bearer ${agent1Jwt}` },
+    });
+    expect(callOwn.statusCode).toBe(200);
+    const ownTokId = callOwn.json().token.id as string;
+    expect(ownTokId).toBeTruthy();
+
+    const otherRequeue = await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/tokens/${ownTokId}/requeue`,
+      headers: { authorization: `Bearer ${agent2Jwt}` },
+    });
+    expect(otherRequeue.statusCode).toBe(403);
+
+    const otherNoShow = await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/tokens/${ownTokId}/no-show`,
+      headers: { authorization: `Bearer ${agent2Jwt}` },
+    });
+    expect(otherNoShow.statusCode).toBe(403);
+
+    await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/tokens/${ownTokId}/start`,
+      headers: { authorization: `Bearer ${agent1Jwt}` },
+    });
+    await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/tokens/${ownTokId}/complete`,
+      headers: { authorization: `Bearer ${agent1Jwt}` },
+    });
+
+    // 3. capacityPerDay advisory lock serializes concurrent bookings across different slots
+    const cappedSvc = await instance.app.inject({
+      method: 'POST',
+      url: '/api/v1/services',
+      headers: { authorization: `Bearer ${adminJwt}` },
+      payload: {
+        name: 'Daily Capped',
+        code: `CAP${randomUUID().slice(0, 4).toUpperCase()}`,
+        tokenPrefix: 'C',
+        averageDurationMinutes: 15,
+        slotDurationMinutes: 30,
+        slotCapacity: 2,
+        capacityPerDay: 1,
+      },
+    });
+    expect(cappedSvc.statusCode).toBe(201);
+    const cappedSvcId = cappedSvc.json().service.id as string;
+
+    const capDate = new Date(Date.now() + 12 * 86_400_000).toISOString().slice(0, 10);
+    const capAvail = await instance.app.inject({
+      method: 'GET',
+      url: `/api/v1/public/availability?branchId=${branchId}&serviceId=${cappedSvcId}&date=${capDate}`,
+    });
+    const capSlots = capAvail.json().slots as Array<{ slotStartUtc: string }>;
+    expect(capSlots.length).toBeGreaterThanOrEqual(3);
+
+    const capRace = await Promise.all(
+      [0, 1, 2].map((i) =>
+        instance.app.inject({
+          method: 'POST',
+          url: '/api/v1/appointments',
+          headers: {
+            authorization: `Bearer ${customerJwt}`,
+            'idempotency-key': `cap-day-${i}-${randomUUID()}`,
+          },
+          payload: {
+            branchId,
+            serviceId: cappedSvcId,
+            slotStartUtc: capSlots[i]!.slotStartUtc,
+            customer: { name: `Cap Visitor ${i}` },
+          },
+        }),
+      ),
+    );
+    expect(capRace.filter((r) => r.statusCode === 201)).toHaveLength(1);
+    expect(capRace.filter((r) => r.statusCode === 409)).toHaveLength(2);
+
+    // 4. DLQ retry resets attempts to 0 and clears lastError
+    const [dlqRow] = await instance.dbClient.db
+      .insert(outboxEvents)
+      .values({
+        organisationId: orgId,
+        eventType: 'token.created',
+        aggregateType: 'token',
+        aggregateId: randomUUID(),
+        payloadJson: { test: true },
+        status: 'failed',
+        attempts: 5,
+        lastError: 'Transient SMTP failure',
+      })
+      .returning();
+
+    const dlqRetry2 = await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/platform/dlq/${dlqRow!.id}/retry`,
+      headers: { authorization: `Bearer ${platformJwt}` },
+    });
+    expect(dlqRetry2.statusCode).toBe(200);
+
+    const [afterRetry] = await instance.dbClient.db
+      .select()
+      .from(outboxEvents)
+      .where(eq(outboxEvents.id, dlqRow!.id));
+    expect(afterRetry?.status).toBe('pending');
+    expect(afterRetry?.attempts).toBe(0);
+    expect(afterRetry?.lastError).toBeNull();
   });
 });

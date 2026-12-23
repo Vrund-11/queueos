@@ -13,9 +13,13 @@ export interface DbClient {
 /**
  * Creates a PostgreSQL connection pool and Drizzle ORM instance bound to QueueOS schema.
  */
-export function createDbClient(databaseUrl: string): DbClient {
+export function createDbClient(
+  databaseUrl: string,
+  options?: { ssl?: boolean },
+): DbClient {
   const pool = new Pool({
     connectionString: databaseUrl,
+    ...(options?.ssl ? { ssl: { rejectUnauthorized: true } } : {}),
     max: 20,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,

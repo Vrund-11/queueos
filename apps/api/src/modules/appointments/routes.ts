@@ -11,7 +11,7 @@ import { and, desc, eq, inArray, isNull, lt, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CoreModulesContext } from '../../app.js';
-import { appointments, customers, queueSessions } from '../../db/schema/index.js';
+import { appointments, branches, customers, queueSessions, services } from '../../db/schema/index.js';
 import {
   decodeCursor,
   encodeCursor,
@@ -54,7 +54,7 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
           : null;
 
       const result = await bookAppointmentTx(db, {
-        scopeKey: deriveIdempotencyScopeKey(request),
+        scopeKey: deriveIdempotencyScopeKey(request, env.PUBLIC_TOKEN_HMAC_SECRET),
         method: request.method,
         path: request.routeOptions.url ?? '/api/v1/appointments',
         idempotencyKey,
@@ -103,7 +103,7 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
       if (cursor) {
         const decoded = decodeCursor<{ slotStart: string; id: string }>(cursor);
         const cursorDate = new Date(decoded.slotStart);
-        if (Number.isNaN(cursorDate.getTime()) || typeof decoded.id !== 'string') {
+        if (Number.isNaN(cursorDate.getTime()) || !uuidSchema.safeParse(decoded.id).success) {
           throw new AppError(400, ERROR_CODES.INVALID_CURSOR, 'Invalid appointment cursor');
         }
         conditions.push(
@@ -119,16 +119,29 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
           id: appointments.id,
           organisationId: appointments.organisationId,
           branchId: appointments.branchId,
+          branchName: branches.name,
           serviceId: appointments.serviceId,
+          serviceName: services.name,
           slotStart: appointments.slotStart,
           slotEnd: appointments.slotEnd,
           slotUtcOffset: appointments.slotUtcOffset,
           businessDate: appointments.businessDate,
           status: appointments.status,
           confirmationCode: appointments.confirmationCode,
+          queueSessionId: queueSessions.id,
           createdAt: appointments.createdAt,
         })
         .from(appointments)
+        .innerJoin(branches, eq(appointments.branchId, branches.id))
+        .innerJoin(services, eq(appointments.serviceId, services.id))
+        .leftJoin(
+          queueSessions,
+          and(
+            eq(queueSessions.branchId, appointments.branchId),
+            eq(queueSessions.serviceId, appointments.serviceId),
+            eq(queueSessions.businessDate, appointments.businessDate),
+          ),
+        )
         .where(and(...conditions))
         .orderBy(desc(appointments.slotStart), desc(appointments.id))
         .limit(limit + 1);
@@ -145,13 +158,16 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
         data: items.map((r) => ({
           id: r.id,
           branchId: r.branchId,
+          branchName: r.branchName,
           serviceId: r.serviceId,
+          serviceName: r.serviceName,
           slotStartUtc: r.slotStart.toISOString(),
           slotEndUtc: r.slotEnd.toISOString(),
           slotUtcOffset: r.slotUtcOffset,
           businessDate: r.businessDate,
           status: r.status,
           confirmationCode: r.confirmationCode,
+          queueSessionId: r.queueSessionId ?? null,
         })),
         page: { nextCursor, hasMore },
       });
@@ -272,7 +288,7 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
       ]);
 
       const result = await rescheduleAppointmentTx(db, {
-        scopeKey: deriveIdempotencyScopeKey(request),
+        scopeKey: deriveIdempotencyScopeKey(request, env.PUBLIC_TOKEN_HMAC_SECRET),
         method: request.method,
         path: `/api/v1/appointments/${appointmentId}/reschedule`,
         idempotencyKey,
@@ -283,10 +299,49 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
         actorUserId: auth.userId,
         newSlotStartUtc: body.newSlotStartUtc,
         reason: body.reason,
+        webOrigin: env.WEB_ORIGIN,
         publicTokenSecret: env.PUBLIC_TOKEN_HMAC_SECRET,
       });
 
       return sendIdempotentReply(reply, result);
+    },
+  );
+
+  app.post(
+    '/api/v1/appointments/:appointmentId/check-in',
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const { appointmentId } = appointmentParamSchema.parse(request.params);
+
+      const [peek] = await db
+        .select({ organisationId: appointments.organisationId, branchId: appointments.branchId })
+        .from(appointments)
+        .where(eq(appointments.id, appointmentId))
+        .limit(1);
+
+      if (!peek) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
+      }
+
+      const actorRole = resolveActorRoleForScope(auth, peek.organisationId, peek.branchId, [
+        'customer',
+        'receptionist',
+        'branch_manager',
+        'org_admin',
+      ]);
+
+      const outcome = await checkInAppointmentTx(db, {
+        organisationScopeId: auth.isPlatformAdmin ? null : peek.organisationId,
+        appointmentId,
+        actorRole,
+        actorUserId: auth.userId,
+        webOrigin: env.WEB_ORIGIN,
+        publicTokenSecret: env.PUBLIC_TOKEN_HMAC_SECRET,
+      });
+
+      await publishSseEvents(redis, outcome.emittedEvents);
+      return reply.status(200).send(outcome.body);
     },
   );
 

@@ -57,10 +57,16 @@ const orgIdParamSchema = z.object({
   organisationId: z.string().uuid(),
 });
 
+// Precomputed dummy Argon2id hash to equalize /login response timing on unknown emails
+const DUMMY_PASSWORD_HASH_PROMISE = hashPassword('queueos-dummy-timing-guard-password');
+
 export function registerAuthRoutes(app: FastifyInstance, env: AppEnv, db: Database): void {
   const authenticate = createAuthenticatePreHandler(env, db);
 
-  app.post('/api/v1/auth/register', async (request, reply) => {
+  app.post(
+    '/api/v1/auth/register',
+    { config: { rateLimit: { max: 5, timeWindow: 60_000 } } },
+    async (request, reply) => {
     const body = registerRequestSchema.parse(request.body);
     const emailLower = body.email.toLowerCase();
     const passwordHash = await hashPassword(body.password);
@@ -149,26 +155,31 @@ export function registerAuthRoutes(app: FastifyInstance, env: AppEnv, db: Databa
     });
   });
 
-  app.post('/api/v1/auth/login', async (request, reply) => {
-    const body = loginRequestSchema.parse(request.body);
-    const emailLower = body.email.toLowerCase();
+  app.post(
+    '/api/v1/auth/login',
+    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    async (request, reply) => {
+      const body = loginRequestSchema.parse(request.body);
+      const emailLower = body.email.toLowerCase();
 
-    const [user] = await db
-      .select({
-        id: users.id,
-        email: users.email,
-        passwordHash: users.passwordHash,
-        fullName: users.fullName,
-        isPlatformAdmin: users.isPlatformAdmin,
-        status: users.status,
-      })
-      .from(users)
-      .where(and(eq(users.email, emailLower), isNull(users.deletedAt)))
-      .limit(1);
+      const [user] = await db
+        .select({
+          id: users.id,
+          email: users.email,
+          passwordHash: users.passwordHash,
+          fullName: users.fullName,
+          isPlatformAdmin: users.isPlatformAdmin,
+          status: users.status,
+        })
+        .from(users)
+        .where(and(eq(users.email, emailLower), isNull(users.deletedAt)))
+        .limit(1);
 
-    if (!user || user.status !== 'active') {
-      throw new AppError(401, ERROR_CODES.INVALID_CREDENTIALS, 'Invalid email or password');
-    }
+      if (!user || user.status !== 'active') {
+        const dummyHash = await DUMMY_PASSWORD_HASH_PROMISE;
+        await verifyPassword(dummyHash, body.password);
+        throw new AppError(401, ERROR_CODES.INVALID_CREDENTIALS, 'Invalid email or password');
+      }
 
     const valid = await verifyPassword(user.passwordHash, body.password);
     if (!valid) {
@@ -215,7 +226,10 @@ export function registerAuthRoutes(app: FastifyInstance, env: AppEnv, db: Databa
     });
   });
 
-  app.post('/api/v1/auth/refresh', async (request, reply) => {
+  app.post(
+    '/api/v1/auth/refresh',
+    { config: { rateLimit: { max: 20, timeWindow: 60_000 } } },
+    async (request, reply) => {
     assertCsrfOrigin(request, env);
 
     const rawToken = request.cookies[REFRESH_COOKIE_NAME];
@@ -355,7 +369,10 @@ export function registerAuthRoutes(app: FastifyInstance, env: AppEnv, db: Databa
     });
   });
 
-  app.post('/api/v1/auth/invitations/accept', async (request, reply) => {
+  app.post(
+    '/api/v1/auth/invitations/accept',
+    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    async (request, reply) => {
     const body = acceptInvitationRequestSchema.parse(request.body);
     const tokenHash = sha256Hex(body.token);
     const now = new Date();
