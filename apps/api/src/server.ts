@@ -1,7 +1,8 @@
 import { buildApp } from './app.js';
+import { registerCoreModules } from './modules/index.js';
 
 async function start(): Promise<void> {
-  const instance = await buildApp();
+  const instance = await buildApp({ registerCoreModules });
 
   if (instance.redis && instance.redis.status === 'wait') {
     await instance.redis.connect().catch((err) => {

@@ -11,7 +11,9 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { Redis } from 'ioredis';
 import { createDbClient, type Database, type DbClient } from './db/client.js';
 import { registerErrorHandler } from './lib/errors.js';
+import { closeAllSseConnections } from './lib/sse-publish.js';
 import { registerAuthRoutes } from './modules/auth/routes.js';
+import { registerCoreModules } from './modules/index.js';
 
 export interface CoreModulesContext {
   env: AppEnv;
@@ -179,9 +181,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
 
   // Core module registration hook (allows milestone extensions cleanly)
   registerAuthRoutes(app, env, dbClient.db);
-  if (options.registerCoreModules) {
-    await options.registerCoreModules(app, { env, db: dbClient.db, redis });
-  }
+  const registerModules = options.registerCoreModules ?? registerCoreModules;
+  await registerModules(app, { env, db: dbClient.db, redis });
 
   return {
     app,
@@ -189,6 +190,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
     dbClient,
     redis,
     async close() {
+      closeAllSseConnections();
       await app.close();
       if (ownsRedis && redis) {
         await redis.quit().catch(() => redis.disconnect());
