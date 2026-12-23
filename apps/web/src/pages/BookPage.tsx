@@ -318,7 +318,7 @@ export default function BookPage() {
                   </h2>
                   {selectedBranch && (
                     <p className="mt-0.5 flex items-center gap-1.5 text-xs text-[#475569]">
-                      <Clock className="h-3.5 w-3.5 text-[#0284C7]" aria-hidden="true" />
+                      <Clock className="h-3.5 w-3.5 text-[#0369A1]" aria-hidden="true" />
                       <span>All times in {selectedBranch.timezone}</span>
                     </p>
                   )}
@@ -381,7 +381,7 @@ export default function BookPage() {
                           className={cn(
                             'flex min-h-16 flex-col items-start justify-between rounded-xl border p-3 text-left transition-all duration-150',
                             isFull
-                              ? 'cursor-not-allowed border-[#E2E8F0] bg-[#F1F5F9] text-[#64748B] opacity-70'
+                              ? 'cursor-not-allowed border-[#E2E8F0] bg-[#F1F5F9] text-[#475569]'
                               : isSelected
                                 ? 'border-2 border-[#059669] bg-[#ECFDF5] text-[#0F172A] shadow-xs'
                                 : 'border-[#E0F0F8] bg-white text-[#0F172A] hover:border-[#0284C7] hover:bg-[#F0F9FF]',

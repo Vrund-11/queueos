@@ -462,7 +462,7 @@ export default function ReceptionPage() {
                     <td className="px-4 py-3 text-xs text-[#475569]">
                       <div>{tok.customerName ?? 'Visitor'}</div>
                       {tok.confirmationCode && (
-                        <div className="font-heading text-[11px] text-[#0284C7]">
+                        <div className="font-heading text-[11px] text-[#0369A1]">
                           {tok.confirmationCode}
                         </div>
                       )}

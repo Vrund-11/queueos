@@ -12,17 +12,22 @@
     "typecheck": "pnpm -r run typecheck",
     "lint": "pnpm -r run lint",
     "test": "pnpm -r run test",
+    "test:e2e": "playwright test",
     "dev:api": "pnpm --filter @queueos/api dev",
     "dev:worker": "pnpm --filter @queueos/worker dev",
     "dev:web": "pnpm --filter @queueos/web dev",
     "db:generate": "pnpm --filter @queueos/api db:generate",
     "db:migrate": "pnpm --filter @queueos/api db:migrate",
     "db:seed": "pnpm --filter @queueos/api db:seed",
+    "db:seed:perf": "pnpm --filter @queueos/api db:seed:perf",
+    "db:explain": "pnpm --filter @queueos/api db:explain",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d",
     "infra:down": "docker compose -f infra/docker-compose.yml down"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^9.25.1",
+    "@playwright/test": "1.61.0",
     "eslint": "^9.25.1",
     "typescript-eslint": "^8.31.1"
   }

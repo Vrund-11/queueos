@@ -118,7 +118,7 @@ export function LoginPage() {
             <h2 className="font-heading text-2xl font-bold text-[#0F172A]">Sign in</h2>
             <Link
               to="/register"
-              className="text-sm font-semibold text-[#0284C7] hover:underline"
+              className="text-sm font-semibold text-[#0369A1] hover:underline"
             >
               Create account
             </Link>
@@ -211,7 +211,7 @@ export function LoginPage() {
                             {acct.email}
                           </div>
                         </div>
-                        <span className="font-heading text-[10px] font-semibold text-[#0284C7]">
+                        <span className="font-heading text-[10px] font-semibold text-[#0369A1]">
                           {acct.role}
                         </span>
                       </button>
@@ -284,7 +284,7 @@ export function RegisterPage() {
         <div className="w-full max-w-md rounded-2xl border border-[#E0F0F8] bg-white p-6 shadow-md sm:p-8">
           <div className="flex items-center justify-between">
             <h2 className="font-heading text-2xl font-bold text-[#0F172A]">Register</h2>
-            <Link to="/login" className="text-sm font-semibold text-[#0284C7] hover:underline">
+            <Link to="/login" className="text-sm font-semibold text-[#0369A1] hover:underline">
               Sign in instead
             </Link>
           </div>
