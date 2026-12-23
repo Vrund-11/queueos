@@ -72,7 +72,7 @@ try {
         tokenNumber: seqNum,
         tokenPrefix: 'P',
         displayCode: `P-${String(seqNum).padStart(4, '0')}`,
-        source: idx % 3 === 0 ? 'appointment_checkin' : 'walk_in',
+        source: idx % 3 === 0 ? 'appointment' : 'walk_in',
         priority: idx % 10 === 0 ? 30 : 0,
         priorityReason: idx % 10 === 0 ? 'elderly_accessibility' : 'fifo',
         status: statuses[idx % statuses.length] ?? 'waiting',
