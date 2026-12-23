@@ -35,7 +35,7 @@ test.describe('QueueOS Live Full-Stack E2E Workflow', () => {
     await page.locator('#book-name').fill(bookName);
     await page.locator('#book-contact').fill(`asha.${uniq}@queueos.example`);
     await page.getByRole('button', { name: 'Confirm Appointment' }).click();
-    await expect(page.getByText(/confirmation/i)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Confirmation Code', { exact: true })).toBeVisible({ timeout: 10_000 });
 
     // 2. Public walk-in queue join -> opaque zero-PII tracker -> live display board
     await page.goto(`${baseURL}/join`, { waitUntil: 'domcontentloaded' });
@@ -67,7 +67,7 @@ test.describe('QueueOS Live Full-Stack E2E Workflow', () => {
     await page.waitForURL((url) => !url.pathname.startsWith('/login'));
 
     await page.goto(`${baseURL}/reception`, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText('Today\'s Queue Sessions').or(page.getByRole('heading', { name: /reception/i })).first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('[aria-label="Today\'s queue sessions"]')).toBeVisible({ timeout: 10_000 });
 
     // Mobile responsive check on Reception & Desk too
     await page.setViewportSize({ width: 375, height: 800 });

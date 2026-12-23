@@ -79,7 +79,7 @@ describe('routeOutboxEvent', () => {
     expect(plan.notification?.data.customerId).toBe('cust-1');
     expect(plan.reminders).toHaveLength(1);
     expect(plan.reminders[0]).toMatchObject({
-      jobId: 'reminder:outbox-1',
+      jobId: 'reminder_outbox-1',
       delayMs: 90 * 60_000, // 09:30 - 08:00 = 90m
       data: {
         kind: 'appointment_reminder',
@@ -111,7 +111,7 @@ describe('routeOutboxEvent', () => {
     expect(plan.sse).toBeUndefined();
     expect(plan.notification?.jobId).toBe('outbox-2');
     expect(plan.reminders).toHaveLength(1);
-    expect(plan.reminders[0]?.jobId).toBe('turn-reminder:outbox-2');
+    expect(plan.reminders[0]?.jobId).toBe('turn-reminder_outbox-2');
     expect(plan.reminders[0]?.data.tokenId).toBe('tok-next');
   });
 });
