@@ -79,6 +79,7 @@ test.describe('QueueOS Live Full-Stack E2E Workflow', () => {
     expect(mobileOverflow).toBeLessThanOrEqual(4);
 
     await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(page.getByRole('heading', { name: /Active Dispatch Deck/i })).toBeVisible({ timeout: 10_000 });
     const openBtn = page.getByRole('button', { name: 'Open', exact: true });
     if (await openBtn.isEnabled()) {
       await openBtn.click();

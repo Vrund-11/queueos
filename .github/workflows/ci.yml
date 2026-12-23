@@ -41,7 +41,7 @@ jobs:
       API_PORT: 4000
       API_HOST: 0.0.0.0
       APP_ORIGIN: http://localhost:5173
-      WEB_ORIGIN: http://localhost:5173
+      WEB_ORIGIN: http://127.0.0.1:5173
       DATABASE_URL: postgres://queueos:queueos_dev@127.0.0.1:5432/queueos
       REDIS_URL: redis://127.0.0.1:6379
       JWT_ACCESS_SECRET: dev-only-change-me-32-chars-minimum
