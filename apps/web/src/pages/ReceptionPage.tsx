@@ -32,7 +32,7 @@ export default function ReceptionPage() {
   const { branchId: routeBranchId } = useParams<{ branchId?: string }>();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { user, activeMembership, activeRole, isBootstrapping } = useAuth();
+  const { user, activeMembership, activeRole, accessToken, isBootstrapping } = useAuth();
 
   const [selectedBranchId, setSelectedBranchId] = useState<string>(
     routeBranchId ?? activeMembership?.branchId ?? '',
@@ -91,13 +91,18 @@ export default function ReceptionPage() {
   });
 
   const primarySessionId = todayQuery.data?.sessions[0]?.queueSessionId ?? null;
-  const streamUrl = primarySessionId
-    ? `/api/v1/queues/${encodeURIComponent(primarySessionId)}/stream`
-    : null;
+  const streamUrls = useMemo(
+    () =>
+      (todayQuery.data?.sessions ?? []).map(
+        (s) => `/api/v1/queues/${encodeURIComponent(s.queueSessionId)}/stream`,
+      ),
+    [todayQuery.data?.sessions],
+  );
 
   const { connectionState } = useQueueSse({
-    streamUrl,
-    enabled: Boolean(user && streamUrl),
+    streamUrls,
+    accessToken,
+    enabled: Boolean(user && accessToken && streamUrls.length > 0),
     onEvent: () => {
       void qc.invalidateQueries({ queryKey: ['reception-today-queues', selectedBranchId] });
     },
@@ -236,6 +241,7 @@ export default function ReceptionPage() {
             onChange={(e) => {
               const id = e.target.value;
               setSelectedBranchId(id);
+              walkInKeyRef.current = createIdempotencyKey('rcpwi');
               if (id) navigate(`/reception/${id}`, { replace: true });
             }}
             className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm font-medium text-[#0F172A]"
@@ -629,7 +635,10 @@ export default function ReceptionPage() {
               <input
                 type="checkbox"
                 checked={walkInElderly}
-                onChange={(e) => setWalkInElderly(e.target.checked)}
+                onChange={(e) => {
+                  setWalkInElderly(e.target.checked);
+                  walkInKeyRef.current = createIdempotencyKey('rcpwi');
+                }}
                 className="h-4 w-4 accent-[#0284C7]"
               />
               <span>Accessibility / elderly priority</span>

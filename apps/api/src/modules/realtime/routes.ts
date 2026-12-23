@@ -22,6 +22,7 @@ import { resolveActorRoleForScope } from '../../lib/auth-helpers.js';
 import { AppError } from '../../lib/errors.js';
 import { computeEstimatedWait } from '../../lib/queue-tx.js';
 import {
+  acquirePublicSseSlot,
   registerSseConnection,
   sseChannelForSession,
   subscribeLocalSession,
@@ -251,6 +252,10 @@ export function registerRealtimeRoutes(app: FastifyInstance, ctx: CoreModulesCon
       );
     }
 
+    const releasePublicSlot = requireStaffAuth
+      ? null
+      : acquirePublicSseSlot(request.ip);
+
     const lastEventSeq = parseLastEventId(request.headers['last-event-id'], session.id);
 
     let replayRows: Array<{
@@ -384,6 +389,9 @@ export function registerRealtimeRoutes(app: FastifyInstance, ctx: CoreModulesCon
         unsubRedis = null;
       }
       unregisterConn();
+      if (releasePublicSlot) {
+        releasePublicSlot();
+      }
       if (!raw.destroyed && !raw.writableEnded) {
         raw.end();
       }
@@ -394,9 +402,13 @@ export function registerRealtimeRoutes(app: FastifyInstance, ctx: CoreModulesCon
     raw.on('close', cleanup);
   }
 
-  app.get('/api/v1/public/queues/:queueSessionId/stream', async (request, reply) => {
-    await handleSseStream(request, reply, false);
-  });
+  app.get(
+    '/api/v1/public/queues/:queueSessionId/stream',
+    { config: { rateLimit: { max: 20, timeWindow: 60_000 } } },
+    async (request, reply) => {
+      await handleSseStream(request, reply, false);
+    },
+  );
 
   app.get(
     '/api/v1/queues/:queueSessionId/stream',

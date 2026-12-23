@@ -1,7 +1,8 @@
 import { ChevronDown, ChevronUp, KeyRound, Shield, UserPlus } from 'lucide-react';
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ErrorAlert } from '../components/ui.js';
+import { queueApi } from '../lib/api.js';
 import { useAuth } from '../lib/auth.js';
 import { resolveHomeRouteForMemberships } from '../lib/navigation.js';
 
@@ -365,6 +366,118 @@ export function RegisterPage() {
           </form>
         </div>
       </main>
+    </div>
+  );
+}
+
+export function AcceptInvitationPage() {
+  const [searchParams] = useSearchParams();
+  const { user } = useAuth();
+
+  const [token, setToken] = useState(() => searchParams.get('token') ?? '');
+  const [fullName, setFullName] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [accepted, setAccepted] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      await queueApi.acceptInvitation({
+        token: token.trim(),
+        ...(user ? {} : { fullName: fullName.trim() || undefined, password: password || undefined }),
+      });
+      setAccepted(true);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#F0F9FF] p-6">
+      <div className="w-full max-w-md rounded-2xl border border-[#E0F0F8] bg-white p-6 shadow-md sm:p-8">
+        <h1 className="font-heading text-2xl font-bold text-[#0F172A]">Accept Staff Invitation</h1>
+        <p className="mt-1.5 text-sm text-[#475569]">
+          {user
+            ? `Signed in as ${user.email}. Confirm to accept your organisation role.`
+            : 'Provide your invitation token (and name/password if creating a new account).'}
+        </p>
+
+        {error !== null && <ErrorAlert error={error} className="mt-4" />}
+
+        {accepted ? (
+          <div className="mt-6 space-y-4">
+            <div className="rounded-xl border border-[#059669]/40 bg-[#ECFDF5] p-4 text-sm font-semibold text-[#064E3B]">
+              Invitation accepted. You can now sign in with your workspace role.
+            </div>
+            <Link
+              to="/login"
+              className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black"
+            >
+              Continue to Sign In
+            </Link>
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
+            <div>
+              <label htmlFor="inv-token" className="block text-sm font-semibold text-[#0F172A]">
+                Invitation Token
+              </label>
+              <input
+                id="inv-token"
+                type="text"
+                required
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3.5 py-2 font-heading text-xs text-[#0F172A]"
+              />
+            </div>
+
+            {!user && (
+              <>
+                <div>
+                  <label htmlFor="inv-name" className="block text-sm font-semibold text-[#0F172A]">
+                    Full Name (new accounts)
+                  </label>
+                  <input
+                    id="inv-name"
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3.5 py-2 text-sm text-[#0F172A]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="inv-pass" className="block text-sm font-semibold text-[#0F172A]">
+                    Password (new accounts, min 8 chars)
+                  </label>
+                  <input
+                    id="inv-pass"
+                    type="password"
+                    minLength={8}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3.5 py-2 text-sm text-[#0F172A]"
+                  />
+                </div>
+              </>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting || !token.trim()}
+              className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black hover:opacity-90 disabled:opacity-50"
+            >
+              {submitting ? 'Accepting...' : 'Accept Invitation'}
+            </button>
+          </form>
+        )}
+      </div>
     </div>
   );
 }

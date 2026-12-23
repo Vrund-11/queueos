@@ -120,16 +120,16 @@ export function aggregateWaitTimeMetrics(params: {
       ensureHour(entryHour).waitingCount += 1;
     }
 
-    if (tok.servingAt) {
-      const waitMinutes = Math.max(0, (tok.servingAt.getTime() - waitStart.getTime()) / 60_000);
-      waitMinutesList.push(waitMinutes);
-      if (waitMinutes <= params.slaTargetWaitMinutes) {
-        slaCompliantCount += 1;
-      }
-    }
-
-    if (tok.status === 'completed' || tok.completedAt) {
+    if (tok.status === 'completed') {
       totalServed += 1;
+      const waitEnd = tok.servingAt ?? tok.calledAt;
+      if (waitEnd) {
+        const waitMinutes = Math.max(0, (waitEnd.getTime() - waitStart.getTime()) / 60_000);
+        waitMinutesList.push(waitMinutes);
+        if (waitMinutes <= params.slaTargetWaitMinutes) {
+          slaCompliantCount += 1;
+        }
+      }
       if (tok.completedAt) {
         const doneHour = formatHourKey(tok.completedAt, tz);
         ensureHour(doneHour).completedCount += 1;

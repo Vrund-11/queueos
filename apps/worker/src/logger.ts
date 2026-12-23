@@ -1,36 +1,14 @@
-import { createLoggerOptions, PINO_REDACT_PATHS, type AppEnv } from '@queueos/config';
+import {
+  createLoggerOptions,
+  PINO_REDACT_PATHS,
+  redactSecrets,
+  sanitizeStringValue,
+  type AppEnv,
+} from '@queueos/config';
 import pino, { type DestinationStream, type Logger, type LoggerOptions } from 'pino';
-import { redactSecrets, sanitizeStringValue } from './dlq.js';
 
 export const WORKER_REDACT_PATHS: readonly string[] = [
   ...PINO_REDACT_PATHS,
-  'password',
-  'passwordHash',
-  'refreshToken',
-  'accessToken',
-  'publicToken',
-  'manageToken',
-  'token',
-  'phoneOrEmail',
-  'customerName',
-  'email',
-  'phone',
-  'to',
-  'recipient',
-  'databaseUrl',
-  'redisUrl',
-  'connectionString',
-  'smtpPass',
-  'DATABASE_URL',
-  'REDIS_URL',
-  '*.token',
-  '*.customerName',
-  '*.to',
-  '*.recipient',
-  '*.databaseUrl',
-  '*.redisUrl',
-  '*.connectionString',
-  '*.smtpPass',
   '*.*.password',
   '*.*.passwordHash',
   '*.*.refreshToken',

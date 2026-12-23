@@ -68,8 +68,12 @@ describe('routeOutboxEvent', () => {
 
     const plan = routeOutboxEvent(event, { now, reminderLeadMinutes: 60 });
     expect(plan.sse).toEqual({
-      channel: 'queue:events:branch-1:session-1',
-      message: JSON.stringify({ eventType: 'queue.queue_reordered', sequence: 3 }),
+      channel: 'queueos:sse:session-1',
+      message: JSON.stringify({
+        id: 'session-1:3',
+        eventType: 'queue.queue_reordered',
+        payload: { eventType: 'queue.queue_reordered', sequence: 3 },
+      }),
     });
     expect(plan.notification?.jobId).toBe('outbox-1');
     expect(plan.notification?.data.customerId).toBe('cust-1');
@@ -180,8 +184,12 @@ describe('processOutboxRelayBatch', () => {
     expect(result).toEqual({ claimed: 1, published: 1, retried: 0, deadLettered: 0 });
     expect(clientQueries.some((q) => q.includes('FOR UPDATE SKIP LOCKED'))).toBe(true);
     expect(redis.publish).toHaveBeenCalledWith(
-      'queue:events:branch-1:sess-1',
-      JSON.stringify({ eventType: 'queue.token_called', sequence: 4 }),
+      'queueos:sse:sess-1',
+      JSON.stringify({
+        id: 'sess-1:4',
+        eventType: 'queue.token_called',
+        payload: { eventType: 'queue.token_called', sequence: 4 },
+      }),
     );
     expect(queues.notifications.add).toHaveBeenCalledWith(
       'token.called',

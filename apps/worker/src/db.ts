@@ -20,9 +20,13 @@ export interface PoolClientLike extends Queryable {
 /**
  * Creates a PostgreSQL connection pool for the QueueOS worker process.
  */
-export function createPgPool(databaseUrl: string): Pool {
+export function createPgPool(
+  databaseUrl: string,
+  options?: { ssl?: boolean },
+): Pool {
   return new Pool({
     connectionString: databaseUrl,
+    ...(options?.ssl ? { ssl: { rejectUnauthorized: true } } : {}),
     max: 15,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,

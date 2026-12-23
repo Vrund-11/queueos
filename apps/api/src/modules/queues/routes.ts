@@ -11,6 +11,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CoreModulesContext } from '../../app.js';
 import {
+  appointments,
   branches,
   counterServices,
   counters,
@@ -95,7 +96,7 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
       ]);
 
       const { result, emittedEvents } = await createWalkInTx(db, {
-        scopeKey: deriveIdempotencyScopeKey(request),
+        scopeKey: deriveIdempotencyScopeKey(request, env.PUBLIC_TOKEN_HMAC_SECRET),
         method: request.method,
         path: request.routeOptions.url ?? '/api/v1/walk-ins',
         idempotencyKey,
@@ -173,19 +174,29 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
                 id: tokens.id,
                 queueSessionId: tokens.queueSessionId,
                 serviceId: tokens.serviceId,
+                serviceName: services.name,
+                serviceCode: services.code,
                 displayCode: tokens.displayCode,
                 tokenNumber: tokens.tokenNumber,
                 source: tokens.source,
                 priority: tokens.priority,
                 priorityReason: tokens.priorityReason,
+                requeueCount: tokens.requeueCount,
                 status: tokens.status,
                 counterId: tokens.counterId,
+                counterName: counters.name,
                 calledAt: tokens.calledAt,
                 servingAt: tokens.servingAt,
                 version: tokens.version,
                 createdAt: tokens.createdAt,
+                customerName: customers.name,
+                confirmationCode: appointments.confirmationCode,
               })
               .from(tokens)
+              .innerJoin(services, eq(tokens.serviceId, services.id))
+              .leftJoin(counters, eq(tokens.counterId, counters.id))
+              .leftJoin(customers, eq(tokens.customerId, customers.id))
+              .leftJoin(appointments, eq(tokens.appointmentId, appointments.id))
               .where(
                 and(
                   inArray(tokens.queueSessionId, sessionIds),
@@ -218,9 +229,18 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
         counterRows.filter((c) => c.status === 'open' && c.active).map((c) => c.id),
       );
 
+      const formattedTokens = tokenRows.map((t) => ({
+        ...t,
+        calledAt: t.calledAt?.toISOString() ?? null,
+        servingAt: t.servingAt?.toISOString() ?? null,
+        createdAt: t.createdAt.toISOString(),
+      }));
+
       const enrichedSessions = sessions.map((s) => {
-        const sTokens = tokenRows.filter((t) => t.queueSessionId === s.id);
+        const sTokens = formattedTokens.filter((t) => t.queueSessionId === s.id);
         const waitingCount = sTokens.filter((t) => t.status === 'waiting').length;
+        const calledCount = sTokens.filter((t) => t.status === 'called').length;
+        const servingCount = sTokens.filter((t) => t.status === 'serving').length;
         const activeCounters = svcCounters.filter(
           (m) => m.serviceId === s.serviceId && openCounterIds.has(m.counterId),
         ).length;
@@ -231,17 +251,16 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
         });
         return {
           ...s,
+          queueSessionId: s.id,
           waitingCount,
+          calledCount,
+          servingCount,
           activeCounters,
+          openCounters: activeCounters,
           estimatedWaitMinutes: est.estimatedWaitMinutes,
           isEstimate: true,
           estimateReason: est.estimateReason,
-          tokens: sTokens.map((t) => ({
-            ...t,
-            calledAt: t.calledAt?.toISOString() ?? null,
-            servingAt: t.servingAt?.toISOString() ?? null,
-            createdAt: t.createdAt.toISOString(),
-          })),
+          tokens: sTokens,
         };
       });
 
@@ -252,6 +271,7 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
         businessDate,
         counters: counterRows,
         sessions: enrichedSessions,
+        tokens: formattedTokens,
       });
     },
   );
@@ -433,13 +453,15 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
         data: events.map((e) => ({
           id: e.id,
           eventType: e.eventType,
-          actorId: e.actorId,
-          actorRole: e.actorRole,
+          ...(role === 'customer' ? {} : { actorId: e.actorId, metadata: e.metadataJson }),
+          actorRole:
+            role === 'customer' && e.actorRole !== 'customer' && e.actorRole !== 'system'
+              ? 'staff'
+              : e.actorRole,
           counterId: e.counterId,
           fromStatus: e.fromStatus,
           toStatus: e.toStatus,
           reason: e.reason,
-          metadata: e.metadataJson,
           sequence: e.sequence,
           createdAt: e.createdAt.toISOString(),
         })),
@@ -478,7 +500,7 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
       if (cursor) {
         const decoded = decodeCursor<{ createdAt: string; id: string }>(cursor);
         const dt = new Date(decoded.createdAt);
-        if (Number.isNaN(dt.getTime()) || typeof decoded.id !== 'string') {
+        if (Number.isNaN(dt.getTime()) || !uuidSchema.safeParse(decoded.id).success) {
           throw new AppError(400, ERROR_CODES.INVALID_CURSOR, 'Invalid audit cursor');
         }
         conditions.push(
@@ -778,7 +800,7 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
       ]);
 
       const { result, emittedEvents } = await transferTokenTx(db, {
-        scopeKey: deriveIdempotencyScopeKey(request),
+        scopeKey: deriveIdempotencyScopeKey(request, env.PUBLIC_TOKEN_HMAC_SECRET),
         method: request.method,
         path: `/api/v1/tokens/${tokenId}/transfer`,
         idempotencyKey,

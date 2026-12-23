@@ -419,12 +419,14 @@ async function validateAndResolveBookableSlot(
     capacityPerDay: number | null;
     slotStartIso: string;
     dstAmbiguousPolicy: DstAmbiguousPolicy;
+    excludeAppointmentId?: string;
     now: Date;
   },
 ): Promise<{
   slotStart: Date;
   slotEnd: Date;
   slotUtcOffset: string;
+  slotStartLocal: string;
   businessDate: string;
 }> {
   const slotStartDate = new Date(params.slotStartIso);
@@ -489,6 +491,9 @@ async function validateAndResolveBookableSlot(
   }
 
   if (params.capacityPerDay !== null) {
+    const capacityLockKey = `${params.branchId}:${params.serviceId}:${businessDate}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${capacityLockKey}))`);
+
     const [dayCount] = await tx
       .select({ count: sql<number>`count(*)::int` })
       .from(appointments)
@@ -498,6 +503,9 @@ async function validateAndResolveBookableSlot(
           eq(appointments.serviceId, params.serviceId),
           eq(appointments.businessDate, businessDate),
           inArray(appointments.status, ['booked', 'checked_in', 'completed']),
+          ...(params.excludeAppointmentId
+            ? [sql`${appointments.id} <> ${params.excludeAppointmentId}`]
+            : []),
         ),
       );
     if ((dayCount?.count ?? 0) >= params.capacityPerDay) {
@@ -513,6 +521,7 @@ async function validateAndResolveBookableSlot(
     slotStart: new Date(matched.slotStartUtc),
     slotEnd: new Date(matched.slotEndUtc),
     slotUtcOffset: matched.utcOffset,
+    slotStartLocal: `${businessDate} ${matched.slotStartLocal.slice(11, 16)} (${matched.utcOffset})`,
     businessDate,
   };
 }
@@ -766,8 +775,14 @@ export async function bookAppointmentTx(
           appointmentId: insertedAppointmentId,
           branchId: branch.id,
           serviceId: service.id,
+          branchName: branch.name,
+          serviceName: service.name,
+          customerId,
+          userId: params.actorUserId,
           slotStartUtc: slot.slotStart.toISOString(),
+          slotStartLocal: slot.slotStartLocal,
           confirmationCode,
+          publishSse: false,
         },
       });
 
@@ -855,14 +870,18 @@ export async function cancelAppointmentTx(
       throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
     }
 
-    let isOwner = true;
-    if (params.actorRole === 'customer' && params.actorUserId) {
+    let isOwner = params.actorRole !== 'customer';
+    let custUserId: string | null = null;
+    {
       const [cust] = await tx
         .select({ userId: customers.userId })
         .from(customers)
         .where(eq(customers.id, appt.customerId))
         .limit(1);
-      isOwner = cust?.userId === params.actorUserId;
+      custUserId = cust?.userId ?? null;
+      if (params.actorRole === 'customer') {
+        isOwner = Boolean(params.actorUserId && custUserId === params.actorUserId);
+      }
     }
 
     const policy = await resolveQueuePolicy(tx, appt.branchId, appt.serviceId);
@@ -978,6 +997,17 @@ export async function cancelAppointmentTx(
       }
     }
 
+    const [branchMeta] = await tx
+      .select({ name: branches.name })
+      .from(branches)
+      .where(eq(branches.id, appt.branchId))
+      .limit(1);
+    const [serviceMeta] = await tx
+      .select({ name: services.name })
+      .from(services)
+      .where(eq(services.id, appt.serviceId))
+      .limit(1);
+
     await tx.insert(outboxEvents).values({
       organisationId: appt.organisationId,
       eventType: 'appointment.cancelled',
@@ -987,7 +1017,14 @@ export async function cancelAppointmentTx(
         appointmentId: appt.id,
         branchId: appt.branchId,
         serviceId: appt.serviceId,
+        branchName: branchMeta?.name ?? '',
+        serviceName: serviceMeta?.name ?? '',
+        customerId: appt.customerId,
+        userId: custUserId ?? params.actorUserId,
+        confirmationCode: appt.confirmationCode,
+        slotStartUtc: appt.slotStart.toISOString(),
         reason: params.reason ?? null,
+        publishSse: false,
       },
     });
 
@@ -1013,6 +1050,7 @@ export async function rescheduleAppointmentTx(
     actorUserId: string | null;
     newSlotStartUtc: string;
     reason?: string;
+    webOrigin: string;
     publicTokenSecret: string;
     now?: Date;
   },
@@ -1073,6 +1111,7 @@ export async function rescheduleAppointmentTx(
         capacityPerDay: service.capacityPerDay,
         slotStartIso: params.newSlotStartUtc,
         dstAmbiguousPolicy: policy.dstAmbiguousPolicy,
+        excludeAppointmentId: peek.id,
         now,
       });
 
@@ -1089,9 +1128,9 @@ export async function rescheduleAppointmentTx(
         })
         .onConflictDoNothing();
 
-      // Lock both slot_buckets in ascending (slot_start) order to prevent deadlock
+      // Lock both slot_buckets in ascending id order to prevent deadlock
       const [newBucketMeta] = await tx
-        .select({ id: slotBuckets.id, slotStart: slotBuckets.slotStart })
+        .select({ id: slotBuckets.id })
         .from(slotBuckets)
         .where(
           and(
@@ -1109,9 +1148,7 @@ export async function rescheduleAppointmentTx(
       const orderedBucketIds =
         peek.slotBucketId === newBucketMeta.id
           ? [peek.slotBucketId]
-          : peek.slotStart.getTime() <= newBucketMeta.slotStart.getTime()
-            ? [peek.slotBucketId, newBucketMeta.id]
-            : [newBucketMeta.id, peek.slotBucketId];
+          : [peek.slotBucketId, newBucketMeta.id].sort();
 
       const lockedBuckets = new Map<string, typeof slotBuckets.$inferSelect>();
       for (const bId of orderedBucketIds) {
@@ -1142,14 +1179,18 @@ export async function rescheduleAppointmentTx(
         throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
       }
 
-      let isOwner = true;
-      if (params.actorRole === 'customer' && params.actorUserId) {
+      let isOwner = params.actorRole !== 'customer';
+      let custUserId: string | null = null;
+      {
         const [cust] = await tx
           .select({ userId: customers.userId })
           .from(customers)
           .where(eq(customers.id, appt.customerId))
           .limit(1);
-        isOwner = cust?.userId === params.actorUserId;
+        custUserId = cust?.userId ?? null;
+        if (params.actorRole === 'customer') {
+          isOwner = Boolean(params.actorUserId && custUserId === params.actorUserId);
+        }
       }
 
       const transition = validateAppointmentTransition({
@@ -1187,7 +1228,9 @@ export async function rescheduleAppointmentTx(
       }
 
       const newConfirmationCode = generateConfirmationCode();
-      const newManageHash = hashPublicToken(generatePublicToken(), params.publicTokenSecret);
+      const rawNewManageToken = generatePublicToken();
+      const newManageHash = hashPublicToken(rawNewManageToken, params.publicTokenSecret);
+      const manageUrl = `${params.webOrigin.replace(/\/+$/, '')}/manage/${rawNewManageToken}`;
 
       let newAppointmentId: string;
       try {
@@ -1228,12 +1271,21 @@ export async function rescheduleAppointmentTx(
         aggregateType: 'appointment',
         aggregateId: newAppointmentId,
         payloadJson: {
+          appointmentId: newAppointmentId,
           previousAppointmentId: appt.id,
           newAppointmentId,
           branchId: appt.branchId,
           serviceId: appt.serviceId,
+          branchName: branch.name,
+          serviceName: service.name,
+          customerId: appt.customerId,
+          userId: custUserId ?? params.actorUserId,
+          confirmationCode: newConfirmationCode,
+          slotStartUtc: newSlot.slotStart.toISOString(),
+          slotStartLocal: newSlot.slotStartLocal,
           newSlotStartUtc: newSlot.slotStart.toISOString(),
           reason: params.reason ?? null,
+          publishSse: false,
         },
       });
 
@@ -1242,6 +1294,7 @@ export async function rescheduleAppointmentTx(
         body: {
           previousAppointmentId: appt.id,
           previousStatus: 'rescheduled',
+          manageUrl,
           appointment: {
             appointmentId: newAppointmentId,
             status: 'booked',
@@ -1249,6 +1302,7 @@ export async function rescheduleAppointmentTx(
             slotStartUtc: newSlot.slotStart.toISOString(),
             slotEndUtc: newSlot.slotEnd.toISOString(),
             slotUtcOffset: newSlot.slotUtcOffset,
+            manageUrl,
           },
         },
       };
@@ -1489,6 +1543,11 @@ export async function createWalkInTx(
           displayCode,
           branchId: branch.id,
           serviceId: service.id,
+          branchName: branch.name,
+          serviceName: service.name,
+          customerId,
+          userId: params.actorUserId,
+          publishSse: false,
         },
       });
 
@@ -1612,8 +1671,8 @@ export async function checkInAppointmentTx(
       .limit(1);
 
     const isOwner =
-      params.actorRole === 'customer' && params.actorUserId
-        ? cust?.userId === params.actorUserId
+      params.actorRole === 'customer'
+        ? Boolean(params.actorUserId && cust?.userId === params.actorUserId)
         : true;
 
     const policy = await resolveQueuePolicy(tx, branch.id, service.id);
@@ -1830,6 +1889,14 @@ export async function checkInAppointmentTx(
         appointmentId: appt.id,
         queueSessionId: session.id,
         displayCode,
+        confirmationCode: appt.confirmationCode,
+        branchId: branch.id,
+        serviceId: service.id,
+        branchName: branch.name,
+        serviceName: service.name,
+        customerId: appt.customerId,
+        userId: cust?.userId ?? params.actorUserId,
+        publishSse: false,
       },
     });
 
@@ -1997,7 +2064,7 @@ export async function callNextTx(
             counterId: counter.id,
             createdAt: tok.createdAt,
             now,
-            policy: svcPolicy,
+            policy: { ...svcPolicy, ruleVersion: session.ruleVersion },
           });
 
           const nextEventSeq = session.lastEventSequence + 1;
@@ -2074,6 +2141,33 @@ export async function callNextTx(
             },
           });
 
+          const [branchMeta] = await sp
+            .select({ name: branches.name })
+            .from(branches)
+            .where(eq(branches.id, counter.branchId))
+            .limit(1);
+
+          let custUserId: string | null = null;
+          if (tok.customerId) {
+            const [custMeta] = await sp
+              .select({ userId: customers.userId })
+              .from(customers)
+              .where(eq(customers.id, tok.customerId))
+              .limit(1);
+            custUserId = custMeta?.userId ?? null;
+          }
+
+          const upcomingCandidates = await sp
+            .select({ id: tokens.id })
+            .from(tokens)
+            .where(and(eq(tokens.queueSessionId, session.id), eq(tokens.status, 'waiting')))
+            .orderBy(desc(tokens.priority), asc(tokens.createdAt), asc(tokens.id))
+            .limit(4);
+          const upcomingTurnTokenId =
+            upcomingCandidates.length >= 4
+              ? upcomingCandidates[3]?.id
+              : upcomingCandidates[0]?.id;
+
           await sp.insert(outboxEvents).values({
             organisationId: tok.organisationId,
             eventType: 'token.called',
@@ -2085,6 +2179,14 @@ export async function callNextTx(
               counterName: counter.name,
               displayCode: tok.displayCode,
               queueSessionId: session.id,
+              branchId: counter.branchId,
+              serviceId: tok.serviceId,
+              branchName: branchMeta?.name ?? '',
+              serviceName: svc?.name ?? '',
+              customerId: tok.customerId,
+              userId: custUserId,
+              ...(upcomingTurnTokenId ? { upcomingTurnTokenId } : {}),
+              publishSse: false,
             },
           });
 
@@ -2211,14 +2313,20 @@ export async function transitionTokenTx(
 
     const policy = await resolveQueuePolicy(tx, tok.branchId, tok.serviceId);
 
-    let isOwner = true;
-    if (params.actorRole === 'customer' && params.actorUserId && tok.customerId) {
+    let isOwner = params.actorRole !== 'customer';
+    let custUserId: string | null = null;
+    if (tok.customerId) {
       const [cust] = await tx
         .select({ userId: customers.userId })
         .from(customers)
         .where(eq(customers.id, tok.customerId))
         .limit(1);
-      isOwner = cust?.userId === params.actorUserId;
+      custUserId = cust?.userId ?? null;
+      if (params.actorRole === 'customer') {
+        isOwner = Boolean(params.actorUserId && custUserId === params.actorUserId);
+      }
+    } else if (params.actorRole === 'customer') {
+      isOwner = false;
     }
 
     const actorOwnsCounter =
@@ -2280,7 +2388,11 @@ export async function transitionTokenTx(
       if (params.targetStatus === 'completed' || params.targetStatus === 'no_show') {
         await tx
           .update(appointments)
-          .set({ status: params.targetStatus, updatedAt: now })
+          .set({
+            status: params.targetStatus,
+            version: sql`${appointments.version} + 1`,
+            updatedAt: now,
+          })
           .where(eq(appointments.id, tok.appointmentId));
       } else if (params.targetStatus === 'cancelled') {
         const [appt] = await tx
@@ -2343,8 +2455,13 @@ export async function transitionTokenTx(
 
     const waitingCount = await countWaitingInSession(tx, session.id);
     const activeCounters = await countActiveCountersForService(tx, tok.branchId, tok.serviceId);
+    const [branchMeta] = await tx
+      .select({ name: branches.name })
+      .from(branches)
+      .where(eq(branches.id, tok.branchId))
+      .limit(1);
     const [svc] = await tx
-      .select({ averageDurationMinutes: services.averageDurationMinutes })
+      .select({ name: services.name, averageDurationMinutes: services.averageDurationMinutes })
       .from(services)
       .where(eq(services.id, tok.serviceId))
       .limit(1);
@@ -2379,9 +2496,18 @@ export async function transitionTokenTx(
       aggregateId: tok.id,
       payloadJson: {
         tokenId: tok.id,
+        queueSessionId: session.id,
         displayCode: tok.displayCode,
         fromStatus: tok.status,
         toStatus: params.targetStatus,
+        branchId: tok.branchId,
+        serviceId: tok.serviceId,
+        branchName: branchMeta?.name ?? '',
+        serviceName: svc?.name ?? '',
+        customerId: tok.customerId,
+        userId: custUserId,
+        reason: params.reason ?? params.overrideReason ?? null,
+        publishSse: false,
       },
     });
 
@@ -2581,6 +2707,29 @@ export async function transferTokenTx(
         })
         .where(eq(tokens.id, sourceToken.id));
 
+      if (
+        targetService.capacityPerDay !== null &&
+        targetSession.currentSequence >= targetService.capacityPerDay
+      ) {
+        throw new AppError(
+          409,
+          ERROR_CODES.DAILY_CAPACITY_REACHED,
+          'Target service daily capacity reached',
+        );
+      }
+
+      const targetWaitingBefore = await countWaitingInSession(tx, targetSession.id);
+      if (
+        targetPolicy.maxQueueCapacity !== null &&
+        targetWaitingBefore >= targetPolicy.maxQueueCapacity
+      ) {
+        throw new AppError(
+          409,
+          ERROR_CODES.QUEUE_FULL,
+          'Target queue is at maximum waiting capacity',
+        );
+      }
+
       const nextTargetTokenNum = targetSession.currentSequence + 1;
       const nextTargetEventSeq =
         targetSession.id === sourceSession.id
@@ -2746,6 +2895,16 @@ export async function transferTokenTx(
         }),
       );
 
+      let custUserId: string | null = null;
+      if (sourceToken.customerId) {
+        const [custMeta] = await tx
+          .select({ userId: customers.userId })
+          .from(customers)
+          .where(eq(customers.id, sourceToken.customerId))
+          .limit(1);
+        custUserId = custMeta?.userId ?? null;
+      }
+
       await tx.insert(outboxEvents).values({
         organisationId: sourceToken.organisationId,
         eventType: 'token.transferred',
@@ -2754,8 +2913,19 @@ export async function transferTokenTx(
         payloadJson: {
           sourceTokenId: sourceToken.id,
           childTokenId: childToken!.id,
+          tokenId: childToken!.id,
+          displayCode: childDisplayCode,
           targetServiceId: targetService.id,
           targetCounterId: params.targetCounterId,
+          branchId: sourceToken.branchId,
+          serviceId: targetService.id,
+          branchName: branch?.name ?? '',
+          serviceName: targetService.name,
+          queueSessionId: targetSession.id,
+          customerId: sourceToken.customerId,
+          userId: custUserId,
+          reason: params.reason,
+          publishSse: false,
         },
       });
 

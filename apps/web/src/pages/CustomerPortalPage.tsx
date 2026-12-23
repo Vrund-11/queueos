@@ -42,12 +42,14 @@ export default function CustomerPortalPage({
   });
 
   const checkInMut = useMutation({
-    mutationFn: (vars: { queueSessionId: string; appointmentId: string }) =>
-      queueApi.checkInQueueAppointment(
-        vars.queueSessionId,
-        { appointmentId: vars.appointmentId },
-        createIdempotencyKey('ci'),
-      ),
+    mutationFn: (vars: { queueSessionId?: string | null; appointmentId: string }) =>
+      vars.queueSessionId
+        ? queueApi.checkInQueueAppointment(
+            vars.queueSessionId,
+            { appointmentId: vars.appointmentId },
+            createIdempotencyKey('ci'),
+          )
+        : queueApi.checkInMyAppointment(vars.appointmentId),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['my-appointments'] }),
   });
 
@@ -168,6 +170,11 @@ export default function CustomerPortalPage({
                           <div className="font-heading text-lg font-bold tabular-nums text-[#0F172A]">
                             {appt.confirmationCode}
                           </div>
+                          {(appt.branchName || appt.serviceName) && (
+                            <div className="mt-0.5 text-xs font-medium text-[#0F172A]">
+                              {[appt.branchName, appt.serviceName].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
                           <div className="mt-1 text-xs text-[#475569]">
                             {formatDateTimeShort(appt.slotStartUtc)} (UTC{appt.slotUtcOffset})
                           </div>
@@ -177,21 +184,19 @@ export default function CustomerPortalPage({
 
                       {appt.status === 'booked' && (
                         <div className="mt-4 flex flex-wrap gap-2">
-                          {appt.queueSessionId && (
-                            <button
-                              type="button"
-                              disabled={checkInMut.isPending}
-                              onClick={() =>
-                                checkInMut.mutate({
-                                  queueSessionId: appt.queueSessionId!,
-                                  appointmentId: appt.id,
-                                })
-                              }
-                              className="inline-flex min-h-10 items-center rounded-lg bg-[#059669] px-3.5 py-1.5 text-xs font-semibold text-black hover:opacity-90"
-                            >
-                              Self Check-In
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={checkInMut.isPending}
+                            onClick={() =>
+                              checkInMut.mutate({
+                                queueSessionId: appt.queueSessionId,
+                                appointmentId: appt.id,
+                              })
+                            }
+                            className="inline-flex min-h-10 items-center rounded-lg bg-[#059669] px-3.5 py-1.5 text-xs font-semibold text-black hover:opacity-90"
+                          >
+                            Self Check-In
+                          </button>
                           <button
                             type="button"
                             disabled={cancelMut.isPending}

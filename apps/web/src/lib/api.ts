@@ -48,20 +48,33 @@ export interface ApiRequestOptions {
 
 type TokenProvider = () => string | null;
 type RefreshHandler = () => Promise<string | null>;
+type OrgIdProvider = () => string | null;
 
 let getAccessTokenRef: TokenProvider = () => null;
 let refreshTokenRef: RefreshHandler = async () => null;
+let getActiveOrgIdRef: OrgIdProvider = () => null;
 
 export function configureApiAuth(
   getAccessToken: TokenProvider,
   refreshToken: RefreshHandler,
+  getActiveOrgId?: OrgIdProvider,
 ): void {
   getAccessTokenRef = getAccessToken;
   refreshTokenRef = refreshToken;
+  if (getActiveOrgId) {
+    getActiveOrgIdRef = getActiveOrgId;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function unwrapEntity<T>(payload: unknown, key: string): T {
+  if (isRecord(payload) && key in payload && payload[key] !== undefined) {
+    return payload[key] as T;
+  }
+  return payload as T;
 }
 
 export function unwrapList<T>(payload: unknown, keys: readonly string[] = []): T[] {
@@ -122,12 +135,16 @@ export async function apiFetch<T>(path: string, options: ApiRequestOptions = {})
   } = options;
 
   const token = accessToken !== undefined ? accessToken : getAccessTokenRef();
+  const activeOrgId = getActiveOrgIdRef();
   const headers: Record<string, string> = {};
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
   if (token) {
     headers.Authorization = `Bearer ${token}`;
+  }
+  if (activeOrgId) {
+    headers['X-Tenant-Org-Id'] = activeOrgId;
   }
   if (idempotencyKey) {
     headers['Idempotency-Key'] = idempotencyKey;
@@ -459,6 +476,23 @@ export interface OrgMemberRecord {
   status: 'active' | 'revoked';
 }
 
+export interface InvitationRecord {
+  id: string;
+  organisationId: string;
+  branchId: string | null;
+  email: string;
+  role: Role;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface CreateMembershipOrInviteResponse {
+  invitation?: InvitationRecord;
+  invitationToken?: string;
+  acceptUrl?: string;
+  membership?: OrgMemberRecord;
+}
+
 export interface DlqJobRecord {
   id: string;
   queue: string;
@@ -516,6 +550,12 @@ export const queueApi = {
   },
   me(accessToken?: string) {
     return apiFetch<MeResponse>('/api/v1/auth/me', { accessToken });
+  },
+  acceptInvitation(body: { token: string; fullName?: string; password?: string }) {
+    return apiFetch<Record<string, unknown>>('/api/v1/auth/invitations/accept', {
+      method: 'POST',
+      body,
+    });
   },
 
   // Public
@@ -626,6 +666,18 @@ export const queueApi = {
       { method: 'POST', body, idempotencyKey },
     );
   },
+  checkInMyAppointment(appointmentId: string) {
+    return apiFetch<Record<string, unknown>>(
+      `/api/v1/appointments/${encodeURIComponent(appointmentId)}/check-in`,
+      { method: 'POST', body: {} },
+    );
+  },
+  checkInPublicAppointment(body: { confirmationCode: string; branchId?: string }) {
+    return apiFetch<Record<string, unknown>>('/api/v1/public/appointments/check-in', {
+      method: 'POST',
+      body,
+    });
+  },
 
   // Reception & Tokens
   createPublicWalkIn(
@@ -707,23 +759,26 @@ export const queueApi = {
     const res = await apiFetch<unknown>(`/api/v1/counters${qs}`);
     return unwrapList<CounterRecord>(res, ['counters']);
   },
-  openCounter(counterId: string) {
-    return apiFetch<CounterRecord>(`/api/v1/counters/${encodeURIComponent(counterId)}/open`, {
+  async openCounter(counterId: string) {
+    const res = await apiFetch<unknown>(`/api/v1/counters/${encodeURIComponent(counterId)}/open`, {
       method: 'POST',
       body: {},
     });
+    return unwrapEntity<CounterRecord>(res, 'counter');
   },
-  pauseCounter(counterId: string) {
-    return apiFetch<CounterRecord>(`/api/v1/counters/${encodeURIComponent(counterId)}/pause`, {
+  async pauseCounter(counterId: string) {
+    const res = await apiFetch<unknown>(`/api/v1/counters/${encodeURIComponent(counterId)}/pause`, {
       method: 'POST',
       body: {},
     });
+    return unwrapEntity<CounterRecord>(res, 'counter');
   },
-  closeCounter(counterId: string) {
-    return apiFetch<CounterRecord>(`/api/v1/counters/${encodeURIComponent(counterId)}/close`, {
+  async closeCounter(counterId: string) {
+    const res = await apiFetch<unknown>(`/api/v1/counters/${encodeURIComponent(counterId)}/close`, {
       method: 'POST',
       body: {},
     });
+    return unwrapEntity<CounterRecord>(res, 'counter');
   },
   callNext(counterId: string) {
     return apiFetch<CallNextResponse>(
@@ -787,23 +842,25 @@ export const queueApi = {
     const res = await apiFetch<unknown>('/api/v1/branches');
     return unwrapList<PublicBranch>(res, ['branches']);
   },
-  createBranch(body: { name: string; slug: string; address?: string | null; timezone: string }) {
-    return apiFetch<PublicBranch>('/api/v1/branches', { method: 'POST', body });
+  async createBranch(body: { name: string; slug: string; address?: string | null; timezone: string }) {
+    const res = await apiFetch<unknown>('/api/v1/branches', { method: 'POST', body });
+    return unwrapEntity<PublicBranch>(res, 'branch');
   },
-  updateBranch(
+  async updateBranch(
     branchId: string,
     body: { name?: string; address?: string | null; timezone?: string; status?: string },
   ) {
-    return apiFetch<PublicBranch>(`/api/v1/branches/${encodeURIComponent(branchId)}`, {
+    const res = await apiFetch<unknown>(`/api/v1/branches/${encodeURIComponent(branchId)}`, {
       method: 'PATCH',
       body,
     });
+    return unwrapEntity<PublicBranch>(res, 'branch');
   },
   async listServices(): Promise<PublicService[]> {
     const res = await apiFetch<unknown>('/api/v1/services');
     return unwrapList<PublicService>(res, ['services']);
   },
-  createService(body: {
+  async createService(body: {
     name: string;
     code: string;
     tokenPrefix: string;
@@ -812,9 +869,10 @@ export const queueApi = {
     slotCapacity: number;
     capacityPerDay?: number | null;
   }) {
-    return apiFetch<PublicService>('/api/v1/services', { method: 'POST', body });
+    const res = await apiFetch<unknown>('/api/v1/services', { method: 'POST', body });
+    return unwrapEntity<PublicService>(res, 'service');
   },
-  updateService(
+  async updateService(
     serviceId: string,
     body: Partial<{
       name: string;
@@ -825,20 +883,22 @@ export const queueApi = {
       active: boolean;
     }>,
   ) {
-    return apiFetch<PublicService>(`/api/v1/services/${encodeURIComponent(serviceId)}`, {
+    const res = await apiFetch<unknown>(`/api/v1/services/${encodeURIComponent(serviceId)}`, {
       method: 'PATCH',
       body,
     });
+    return unwrapEntity<PublicService>(res, 'service');
   },
-  createCounter(body: {
+  async createCounter(body: {
     branchId: string;
     name: string;
     counterNumber: number;
     serviceIds: string[];
   }) {
-    return apiFetch<CounterRecord>('/api/v1/counters', { method: 'POST', body });
+    const res = await apiFetch<unknown>('/api/v1/counters', { method: 'POST', body });
+    return unwrapEntity<CounterRecord>(res, 'counter');
   },
-  updateCounter(
+  async updateCounter(
     counterId: string,
     body: {
       name?: string;
@@ -846,10 +906,11 @@ export const queueApi = {
       serviceIds?: string[];
     },
   ) {
-    return apiFetch<CounterRecord>(`/api/v1/counters/${encodeURIComponent(counterId)}`, {
+    const res = await apiFetch<unknown>(`/api/v1/counters/${encodeURIComponent(counterId)}`, {
       method: 'PATCH',
       body,
     });
+    return unwrapEntity<CounterRecord>(res, 'counter');
   },
   async getOperatingHours(branchId: string): Promise<OperatingHourEntry[]> {
     const res = await apiFetch<unknown>(
@@ -857,18 +918,19 @@ export const queueApi = {
     );
     return unwrapList<OperatingHourEntry>(res, ['hours']);
   },
-  putOperatingHours(branchId: string, hours: OperatingHourEntry[]) {
-    return apiFetch<{ hours: OperatingHourEntry[] }>(
+  async putOperatingHours(branchId: string, hours: OperatingHourEntry[]): Promise<OperatingHourEntry[]> {
+    const res = await apiFetch<unknown>(
       `/api/v1/branches/${encodeURIComponent(branchId)}/operating-hours`,
       { method: 'PUT', body: { hours } },
     );
+    return unwrapList<OperatingHourEntry>(res, ['hours']);
   },
   async listHolidays(branchId?: string): Promise<HolidayRecord[]> {
     const qs = branchId ? `?branchId=${encodeURIComponent(branchId)}` : '';
     const res = await apiFetch<unknown>(`/api/v1/holidays${qs}`);
     return unwrapList<HolidayRecord>(res, ['holidays']);
   },
-  createHoliday(body: {
+  async createHoliday(body: {
     branchId?: string | null;
     holidayDate: string;
     name: string;
@@ -876,7 +938,8 @@ export const queueApi = {
     closedFrom?: string | null;
     closedUntil?: string | null;
   }) {
-    return apiFetch<HolidayRecord>('/api/v1/holidays', { method: 'POST', body });
+    const res = await apiFetch<unknown>('/api/v1/holidays', { method: 'POST', body });
+    return unwrapEntity<HolidayRecord>(res, 'holiday');
   },
   deleteHoliday(holidayId: string) {
     return apiFetch<void>(`/api/v1/holidays/${encodeURIComponent(holidayId)}`, {
@@ -888,24 +951,50 @@ export const queueApi = {
     const res = await apiFetch<unknown>(`/api/v1/queue-policies${qs}`);
     return unwrapList<QueuePolicyRecord>(res, ['policies']);
   },
-  updateQueuePolicy(policyId: string, body: Partial<QueuePolicyRecord>) {
-    return apiFetch<QueuePolicyRecord>(`/api/v1/queue-policies/${encodeURIComponent(policyId)}`, {
+  async createQueuePolicy(
+    body: Partial<QueuePolicyRecord> & { branchId: string; serviceId?: string | null },
+  ) {
+    const res = await apiFetch<unknown>('/api/v1/queue-policies', {
+      method: 'POST',
+      body,
+    });
+    return unwrapEntity<QueuePolicyRecord>(res, 'policy');
+  },
+  async updateQueuePolicy(policyId: string, body: Partial<QueuePolicyRecord>) {
+    const res = await apiFetch<unknown>(`/api/v1/queue-policies/${encodeURIComponent(policyId)}`, {
       method: 'PUT',
       body,
     });
+    return unwrapEntity<QueuePolicyRecord>(res, 'policy');
   },
   async listMemberships(): Promise<OrgMemberRecord[]> {
     const res = await apiFetch<unknown>('/api/v1/memberships');
     return unwrapList<OrgMemberRecord>(res, ['memberships']);
   },
   createMembership(body: { email: string; role: Role; branchId?: string | null }) {
-    return apiFetch<OrgMemberRecord>('/api/v1/memberships', { method: 'POST', body });
+    return apiFetch<CreateMembershipOrInviteResponse>('/api/v1/memberships', {
+      method: 'POST',
+      body,
+    });
   },
-  updateMembership(id: string, body: { role?: Role; branchId?: string | null; status?: 'active' | 'revoked' }) {
-    return apiFetch<OrgMemberRecord>(`/api/v1/memberships/${encodeURIComponent(id)}`, {
+  async listInvitations(): Promise<InvitationRecord[]> {
+    const res = await apiFetch<unknown>('/api/v1/invitations');
+    return unwrapList<InvitationRecord>(res, ['invitations']);
+  },
+  revokeInvitation(id: string) {
+    return apiFetch<{ ok: boolean }>(`/api/v1/invitations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  async updateMembership(
+    id: string,
+    body: { role?: Role; branchId?: string | null; status?: 'active' | 'revoked' },
+  ) {
+    const res = await apiFetch<unknown>(`/api/v1/memberships/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body,
     });
+    return unwrapEntity<OrgMemberRecord>(res, 'membership');
   },
   async listNotifications(): Promise<NotificationItem[]> {
     const res = await apiFetch<unknown>('/api/v1/notifications');
@@ -923,11 +1012,12 @@ export const queueApi = {
     const res = await apiFetch<unknown>('/api/v1/platform/organisations');
     return unwrapList<PlatformOrganisationRecord>(res, ['organisations']);
   },
-  createPlatformOrganisation(body: { name: string; slug: string; timezone: string }) {
-    return apiFetch<PlatformOrganisationRecord>('/api/v1/platform/organisations', {
+  async createPlatformOrganisation(body: { name: string; slug: string; timezone: string }) {
+    const res = await apiFetch<unknown>('/api/v1/platform/organisations', {
       method: 'POST',
       body,
     });
+    return unwrapEntity<PlatformOrganisationRecord>(res, 'organisation');
   },
   async listDlqJobs(): Promise<DlqJobRecord[]> {
     const res = await apiFetch<unknown>('/api/v1/platform/dlq');

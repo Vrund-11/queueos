@@ -105,6 +105,30 @@ describe('Token 10-state machine', () => {
     if (!wrongCounter.ok) {
       expect(wrongCounter.code).toBe(ERROR_CODES.FORBIDDEN);
     }
+
+    const wrongCounterRequeue = validateTokenTransition({
+      from: 'called',
+      to: 'waiting',
+      actorRole: 'service_agent',
+      actorOwnsCounter: false,
+    });
+    expect(wrongCounterRequeue.ok).toBe(false);
+    if (!wrongCounterRequeue.ok) {
+      expect(wrongCounterRequeue.code).toBe(ERROR_CODES.FORBIDDEN);
+    }
+
+    const wrongCounterNoShow = validateTokenTransition({
+      from: 'called',
+      to: 'no_show',
+      actorRole: 'service_agent',
+      actorOwnsCounter: false,
+      calledAtMs: 1_000_000,
+      nowMs: 1_300_000,
+    });
+    expect(wrongCounterNoShow.ok).toBe(false);
+    if (!wrongCounterNoShow.ok) {
+      expect(wrongCounterNoShow.code).toBe(ERROR_CODES.FORBIDDEN);
+    }
   });
 });
 
@@ -142,5 +166,19 @@ describe('Appointment 7-state machine', () => {
       policy: { cancelCutoffMinutes: 60 },
     });
     expect(staffCancel.ok).toBe(true);
+
+    // isOwner must fail-closed when omitted for customer role
+    const missingOwner = validateAppointmentTransition({
+      from: 'booked',
+      to: 'cancelled',
+      actorRole: 'customer',
+      slotStartMs: 10_000_000,
+      nowMs: 1_000_000,
+      policy: { cancelCutoffMinutes: 60 },
+    });
+    expect(missingOwner.ok).toBe(false);
+    if (!missingOwner.ok) {
+      expect(missingOwner.code).toBe(ERROR_CODES.FORBIDDEN);
+    }
   });
 });

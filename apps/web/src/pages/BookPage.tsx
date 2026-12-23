@@ -28,6 +28,7 @@ export default function BookPage() {
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   const idempotencyKeyRef = useRef<string>(createIdempotencyKey('bk'));
+  const dateTouchedRef = useRef(false);
 
   useEffect(() => {
     if (routeBranchId) {
@@ -50,6 +51,12 @@ export default function BookPage() {
     () => branchesQuery.data?.find((b) => b.id === selectedBranchId) ?? null,
     [branchesQuery.data, selectedBranchId],
   );
+
+  useEffect(() => {
+    if (selectedBranch && !dateTouchedRef.current) {
+      setSelectedDate(todayIsoDate(selectedBranch.timezone));
+    }
+  }, [selectedBranch]);
 
   const servicesQuery = useQuery({
     queryKey: ['public-services', selectedBranchId],
@@ -326,6 +333,7 @@ export default function BookPage() {
                     type="date"
                     value={selectedDate}
                     onChange={(e) => {
+                      dateTouchedRef.current = true;
                       setSelectedDate(e.target.value);
                       setSelectedSlot(null);
                       resetIdempotency();

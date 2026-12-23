@@ -115,13 +115,26 @@ export function routeOutboxEvent(
     reminders: [],
   };
 
-  if (payload.publishSse !== false && branchId && queueSessionId && payload.ssePayload) {
+  if (payload.publishSse !== false && queueSessionId && payload.ssePayload) {
+    const sseObj =
+      typeof payload.ssePayload === 'string'
+        ? (JSON.parse(payload.ssePayload) as Record<string, unknown>)
+        : (payload.ssePayload as Record<string, unknown>);
+    const seq =
+      typeof sseObj.sequence === 'number'
+        ? sseObj.sequence
+        : typeof payload.queueSequence === 'number'
+          ? payload.queueSequence
+          : 0;
+    const eventType =
+      typeof sseObj.eventType === 'string' ? sseObj.eventType : 'queue.queue_reordered';
     plan.sse = {
-      channel: `queue:events:${branchId}:${queueSessionId}`,
-      message:
-        typeof payload.ssePayload === 'string'
-          ? payload.ssePayload
-          : JSON.stringify(payload.ssePayload),
+      channel: `queueos:sse:${queueSessionId}`,
+      message: JSON.stringify({
+        id: `${queueSessionId}:${seq}`,
+        eventType,
+        payload: sseObj,
+      }),
     };
   }
 

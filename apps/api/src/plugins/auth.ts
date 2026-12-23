@@ -207,6 +207,20 @@ export function assertCsrfOrigin(request: FastifyRequest, env: AppEnv): void {
     }
   }
 
+  const secFetchSiteHeader = request.headers['sec-fetch-site'];
+  const secFetchSite =
+    typeof secFetchSiteHeader === 'string' ? secFetchSiteHeader.trim().toLowerCase() : null;
+  if (
+    secFetchSite &&
+    secFetchSite !== 'same-origin' &&
+    secFetchSite !== 'same-site' &&
+    secFetchSite !== 'none'
+  ) {
+    throw new AppError(403, ERROR_CODES.CSRF_ORIGIN_MISMATCH, 'Cross-site request rejected', {
+      secFetchSite,
+    });
+  }
+
   const originHeader = request.headers.origin;
   if (typeof originHeader === 'string' && originHeader.length > 0) {
     if (!allowed.has(originHeader)) {
@@ -224,10 +238,19 @@ export function assertCsrfOrigin(request: FastifyRequest, env: AppEnv): void {
       if (!allowed.has(refOrigin)) {
         throw new AppError(403, ERROR_CODES.CSRF_ORIGIN_MISMATCH, 'Cross-origin referer rejected');
       }
+      return;
     } catch (err) {
       if (err instanceof AppError) throw err;
       throw new AppError(403, ERROR_CODES.CSRF_ORIGIN_MISMATCH, 'Malformed referer header');
     }
+  }
+
+  if (
+    env.NODE_ENV === 'production' &&
+    secFetchSite !== 'same-origin' &&
+    secFetchSite !== 'same-site'
+  ) {
+    throw new AppError(403, ERROR_CODES.CSRF_ORIGIN_MISMATCH, 'Missing Origin or Referer header');
   }
 }
 

@@ -67,10 +67,12 @@ Never commit real secrets. Production must inject distinct high-entropy values.
 | `JWT_ACCESS_SECRET` | `dev-only-change-me-32-chars-minimum` | Yes |
 | `JWT_ACCESS_TTL` | `15m` | Yes |
 | `REFRESH_TOKEN_TTL_DAYS` | `7` | Yes |
-| `PUBLIC_TOKEN_PEPPER` | `dev-only-pepper-change-me-32-chars` | Yes |
+| `PUBLIC_TOKEN_HMAC_SECRET` | `dev-only-pepper-change-me-32-chars` | Yes |
 | `COOKIE_SECURE` | `false` (`true` in prod) | Yes |
-| `SMTP_HOST` / `SMTP_PORT` | `localhost` / `1025` (Mailpit) | Yes |
-| `DEMO_SEED_PASSWORD` | `DevOnly-QueueOS-2026!` | Seed only |
+| `TRUST_PROXY` | `false` (`true` or hop count in prod) | No |
+| `SMTP_HOST` / `SMTP_PORT` | `127.0.0.1` / `1025` (Mailpit) | Yes |
+| `SMTP_SECURE` | `false` (`true` in prod) | No |
+| `SEED_DEMO_PASSWORD` | `QueueDev123!` | Seed only |
 | `LOG_LEVEL` | `info` | No |
 | `SSE_HEARTBEAT_MS` | `15000` | No |
 | `SSE_EVENT_RETENTION_HOURS` | `24` | No |
@@ -94,9 +96,9 @@ pnpm test:load            # k6 scripts in tests/load/ -> docs/performance/load-t
 
 ## Planned Demo Script (Fictional Data Only)
 
-Uses fictional **Sunrise Demo Clinic** (no real patient data) plus **Metro Service Desk** (isolation demo):
+Uses fictional **Sunrise Demo Clinic** (no real patient data) plus **Crestview Demo Clinic** (isolation demo):
 
-1. Sign in as `org.admin@sunrise-demo.queueos.local`; inspect 2 branches (`North Clinic`, `South Annex`).
+1. Sign in as `admin@sunrise-demo.queueos.local`; inspect 2 branches (`North Clinic`, `South Annex`).
 2. Verify 2 services (`General Intake` cap=1, `Lab Check-in` cap=3) and 3 counters (`C1`, `C2`, `C3`).
 3. Customer books appointment on `North Clinic` / `General Intake`; capture confirmation code & opaque tracking link.
 4. Open two receptionist tabs; issue walk-in tokens concurrently — verify sequential gap-free codes (`G-001`, `G-002`, ...).
@@ -107,19 +109,20 @@ Uses fictional **Sunrise Demo Clinic** (no real patient data) plus **Metro Servi
 9. Transfer a waiting token from `General Intake` to `Lab Check-in` (`C3`); verify parent `transferred` + linked child `waiting`.
 10. Open manager analytics for wait-time, service-time, and no-show metrics.
 
-### Planned Dev-Only Seed Accounts
+### Dev-Only Seed Accounts
 
-All share `DEMO_SEED_PASSWORD` (`DevOnly-QueueOS-2026!`, dev only; blocked in `NODE_ENV=production`).
+All share `SEED_DEMO_PASSWORD` (`QueueDev123!`, dev only; blocked in `NODE_ENV=production`).
 
 | Email | Role | Org / Scope |
 |---|---|---|
-| `platform.admin@demo.queueos.local` | `platform_admin` | All tenants |
-| `org.admin@sunrise-demo.queueos.local` | `organisation_admin` | Sunrise Demo Clinic |
-| `manager.north@sunrise-demo.queueos.local` | `branch_manager` | Sunrise — North Clinic |
-| `agent.c1@sunrise-demo.queueos.local` | `service_agent` | Sunrise — North Clinic (`C1`, `C2`) |
-| `reception.north@sunrise-demo.queueos.local` | `receptionist` | Sunrise — North Clinic |
-| `customer.demo@example.test` | `customer` | Sunrise Demo Clinic |
-| `org.admin@metro-demo.queueos.local` | `organisation_admin` | Metro Service Desk (isolation test) |
+| `platform@queueos.example` | `platform_admin` | All tenants |
+| `admin@sunrise-demo.queueos.local` | `org_admin` | Sunrise Demo Clinic |
+| `manager@sunrise-demo.queueos.local` | `branch_manager` | Sunrise — North Clinic |
+| `agent1@sunrise-demo.queueos.local` | `service_agent` | Sunrise — North Clinic |
+| `agent2@sunrise-demo.queueos.local` | `service_agent` | Sunrise — North Clinic |
+| `reception@sunrise-demo.queueos.local` | `receptionist` | Sunrise — North Clinic |
+| `customer@sunrise-demo.queueos.local` | `customer` | Sunrise Demo Clinic |
+| `admin@crestview-demo.queueos.local` | `org_admin` | Crestview Demo Clinic (isolation test) |
 
 ## Planned Troubleshooting
 

@@ -43,18 +43,17 @@ export default function DisplayBoardPage() {
     refetchInterval: 10_000,
   });
 
-  const primarySessionId = useMemo(() => {
-    const ids = boardQuery.data?.queueSessionIds;
-    return ids && ids.length > 0 ? ids[0]! : null;
-  }, [boardQuery.data]);
-
-  const streamUrl = primarySessionId
-    ? `/api/v1/public/queues/${encodeURIComponent(primarySessionId)}/stream`
-    : null;
+  const streamUrls = useMemo(
+    () =>
+      (boardQuery.data?.queueSessionIds ?? []).map(
+        (id) => `/api/v1/public/queues/${encodeURIComponent(id)}/stream`,
+      ),
+    [boardQuery.data?.queueSessionIds],
+  );
 
   const { connectionState, lastUpdatedAt } = useQueueSse({
-    streamUrl,
-    enabled: Boolean(streamUrl),
+    streamUrls,
+    enabled: streamUrls.length > 0,
     onEvent: (frame) => {
       if (frame.eventType === 'queue.token_called' && audioUnlocked && !muted) {
         void playCallChime();

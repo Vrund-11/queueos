@@ -9,6 +9,9 @@ const LoginPage = lazy(() =>
 const RegisterPage = lazy(() =>
   import('./pages/AuthPages.js').then((m) => ({ default: m.RegisterPage })),
 );
+const AcceptInvitationPage = lazy(() =>
+  import('./pages/AuthPages.js').then((m) => ({ default: m.AcceptInvitationPage })),
+);
 const BookPage = lazy(() => import('./pages/BookPage.js'));
 const JoinQueuePage = lazy(() => import('./pages/JoinQueuePage.js'));
 const TrackTokenPage = lazy(() => import('./pages/TrackTokenPage.js'));
@@ -60,6 +63,7 @@ export function App() {
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
+          <Route path="/invitations/accept" element={<AcceptInvitationPage />} />
 
           {/* Booking & Walk-In */}
           <Route path="/book" element={<BookPage />} />
@@ -75,9 +79,7 @@ export function App() {
           <Route path="/display/:branchId" element={<DisplayBoardPage />} />
 
           {/* Customer Portal & Public Appointment Self-Service */}
-          <Route path="/manage" element={<AdminConsolePage initialTab="branches" />} />
           <Route path="/manage/:manageToken" element={<ManageAppointmentPage />} />
-          <Route path="/manage/:branchId/analytics" element={<AnalyticsPage />} />
           <Route path="/me/appointments" element={<CustomerPortalPage tab="appointments" />} />
           <Route path="/me/notifications" element={<NotificationsPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />

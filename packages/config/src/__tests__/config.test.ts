@@ -115,6 +115,22 @@ describe('loadEnv', () => {
       }),
     ).toThrow(/PUBLIC_TOKEN_HMAC_SECRET/);
   });
+
+  it('rejects non-TLS REDIS_URL and SMTP_SECURE=false in production', () => {
+    expect(() =>
+      loadEnv({
+        ...PROD_VALID_ENV,
+        REDIS_URL: 'redis://redis.internal:6379',
+      }),
+    ).toThrow(/REDIS_URL/);
+
+    expect(() =>
+      loadEnv({
+        ...PROD_VALID_ENV,
+        SMTP_SECURE: 'false',
+      }),
+    ).toThrow(/SMTP_SECURE/);
+  });
 });
 
 describe('loadDotEnvFile', () => {

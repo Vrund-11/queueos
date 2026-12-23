@@ -1,3 +1,4 @@
+import { redactErrorMessage } from '@queueos/config';
 import {
   ERROR_CODES,
   createOrganisationSchema,
@@ -5,7 +6,8 @@ import {
   updateOrganisationSchema,
   uuidSchema,
 } from '@queueos/contracts';
-import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { Queue } from 'bullmq';
+import { and, desc, eq, gte, isNull, lt, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CoreModulesContext } from '../../app.js';
@@ -19,6 +21,8 @@ import { createAuthenticatePreHandler, requirePlatformAdmin } from '../../plugin
 const orgParamSchema = z.object({ organisationId: uuidSchema });
 const dlqJobParamSchema = z.object({ jobId: z.string().min(1).max(200) });
 
+const OUTBOX_MAX_ATTEMPTS = 5;
+
 const BULLMQ_QUEUES = [
   'outbox-relay',
   'reminders',
@@ -28,9 +32,32 @@ const BULLMQ_QUEUES = [
   'cleanup',
 ] as const;
 
+type BullQueueName = (typeof BULLMQ_QUEUES)[number];
+
+const BULLMQ_JOB_ID_PATTERN = /^bullmq:([a-z-]+):([A-Za-z0-9_.:-]{1,160})$/;
+
 export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesContext): void {
   const { db, env, redis } = ctx;
   const authenticate = createAuthenticatePreHandler(env, db);
+  const bullQueues = new Map<BullQueueName, Queue>();
+
+  const getBullQueue = (queueName: BullQueueName): Queue | null => {
+    if (!redis || redis.status !== 'ready') {
+      return null;
+    }
+    let queue = bullQueues.get(queueName);
+    if (!queue) {
+      const connection = redis.duplicate({ maxRetriesPerRequest: null });
+      queue = new Queue(queueName, { connection });
+      bullQueues.set(queueName, queue);
+    }
+    return queue;
+  };
+
+  app.addHook('onClose', async () => {
+    await Promise.allSettled(Array.from(bullQueues.values()).map((q) => q.close()));
+    bullQueues.clear();
+  });
 
   const metricsHandler = async () => {
     const [pendingRow] = await db
@@ -41,7 +68,7 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
     const [failedRow] = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(outboxEvents)
-      .where(eq(outboxEvents.status, 'failed'));
+      .where(and(eq(outboxEvents.status, 'failed'), gte(outboxEvents.attempts, OUTBOX_MAX_ATTEMPTS)));
 
     const mem = process.memoryUsage();
     return {
@@ -59,8 +86,17 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
     };
   };
 
-  app.get('/metrics', { config: { rateLimit: false } }, metricsHandler);
-  app.get('/api/v1/metrics', { config: { rateLimit: false } }, metricsHandler);
+  const metricsPreHandlers =
+    env.NODE_ENV === 'production'
+      ? [authenticate, async (req: Parameters<typeof requirePlatformAdmin>[0]) => requirePlatformAdmin(req)]
+      : [];
+
+  app.get('/metrics', { config: { rateLimit: false }, preHandler: metricsPreHandlers }, metricsHandler);
+  app.get(
+    '/api/v1/metrics',
+    { config: { rateLimit: false }, preHandler: metricsPreHandlers },
+    metricsHandler,
+  );
 
   app.get(
     '/api/v1/platform/organisations',
@@ -72,7 +108,7 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
       if (cursor) {
         const decoded = decodeCursor<{ createdAt: string; id: string }>(cursor);
         const dt = new Date(decoded.createdAt);
-        if (Number.isNaN(dt.getTime()) || typeof decoded.id !== 'string') {
+        if (Number.isNaN(dt.getTime()) || !uuidSchema.safeParse(decoded.id).success) {
           throw new AppError(400, ERROR_CODES.INVALID_CURSOR, 'Invalid cursor');
         }
         conditions.push(
@@ -164,43 +200,45 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
       const failedOutbox = await db
         .select()
         .from(outboxEvents)
-        .where(eq(outboxEvents.status, 'failed'))
+        .where(and(eq(outboxEvents.status, 'failed'), gte(outboxEvents.attempts, OUTBOX_MAX_ATTEMPTS)))
         .orderBy(desc(outboxEvents.createdAt))
         .limit(100);
 
       const jobs: Array<{
-        jobId: string;
-        source: 'outbox' | 'bullmq';
+        id: string;
         queue: string;
+        jobId: string;
         name: string;
-        error: string | null;
         attempts: number;
-        createdAt: string;
+        lastError: string;
+        failedAt: string;
       }> = failedOutbox.map((ev) => ({
-        jobId: ev.id,
-        source: 'outbox',
+        id: ev.id,
         queue: 'outbox-relay',
+        jobId: ev.id,
         name: ev.eventType,
-        error: ev.lastError,
         attempts: ev.attempts,
-        createdAt: ev.createdAt.toISOString(),
+        lastError: redactErrorMessage(ev.lastError ?? 'Outbox relay failed'),
+        failedAt: ev.availableAt.toISOString(),
       }));
 
       if (redis && redis.status === 'ready') {
         for (const queueName of BULLMQ_QUEUES) {
-          const failedIds = await redis.zrange(`bull:${queueName}:failed`, 0, 49);
-          for (const rawId of failedIds) {
-            const hash = await redis.hgetall(`bull:${queueName}:${rawId}`);
+          const queue = getBullQueue(queueName);
+          if (!queue) continue;
+          const failedJobs = await queue.getFailed(0, 49).catch(() => []);
+          for (const job of failedJobs) {
+            const rawId = job.id;
+            if (!rawId) continue;
+            const compositeId = `bullmq:${queueName}:${rawId}`;
             jobs.push({
-              jobId: `bullmq:${queueName}:${rawId}`,
-              source: 'bullmq',
+              id: compositeId,
               queue: queueName,
-              name: hash.name ?? queueName,
-              error: hash.failedReason ?? null,
-              attempts: Number(hash.attemptsMade ?? 0),
-              createdAt: hash.timestamp
-                ? new Date(Number(hash.timestamp)).toISOString()
-                : new Date().toISOString(),
+              jobId: compositeId,
+              name: job.name ?? queueName,
+              attempts: job.attemptsMade ?? 0,
+              lastError: redactErrorMessage(job.failedReason ?? 'BullMQ job failed'),
+              failedAt: new Date(job.finishedOn ?? job.timestamp ?? Date.now()).toISOString(),
             });
           }
         }
@@ -220,16 +258,28 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
         if (!redis || redis.status !== 'ready') {
           throw new AppError(503, ERROR_CODES.SERVICE_UNAVAILABLE, 'Redis unavailable for BullMQ retry');
         }
-        const [, queueName, rawId] = jobId.split(':');
-        if (!queueName || !rawId || !BULLMQ_QUEUES.includes(queueName as (typeof BULLMQ_QUEUES)[number])) {
+        const match = BULLMQ_JOB_ID_PATTERN.exec(jobId);
+        if (!match) {
           throw new AppError(404, ERROR_CODES.NOT_FOUND, 'DLQ job not found');
         }
-        const removed = await redis.zrem(`bull:${queueName}:failed`, rawId);
-        if (removed === 0) {
+        const queueName = match[1] as BullQueueName;
+        const rawId = match[2]!;
+        if (!BULLMQ_QUEUES.includes(queueName) || rawId.includes('..')) {
           throw new AppError(404, ERROR_CODES.NOT_FOUND, 'DLQ job not found');
         }
-        await redis.hdel(`bull:${queueName}:${rawId}`, 'failedReason', 'finishedOn');
-        await redis.lpush(`bull:${queueName}:wait`, rawId);
+        const queue = getBullQueue(queueName);
+        if (!queue) {
+          throw new AppError(503, ERROR_CODES.SERVICE_UNAVAILABLE, 'Redis unavailable for BullMQ retry');
+        }
+        const job = await queue.getJob(rawId);
+        if (!job) {
+          throw new AppError(404, ERROR_CODES.NOT_FOUND, 'DLQ job not found');
+        }
+        const state = await job.getState();
+        if (state !== 'failed') {
+          throw new AppError(409, ERROR_CODES.INVALID_TRANSITION, `Job is in '${state}' state, not failed`);
+        }
+        await job.retry('failed');
         return reply.status(200).send({ ok: true, jobId, status: 'requeued' });
       }
 
@@ -243,10 +293,17 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
         .update(outboxEvents)
         .set({
           status: 'pending',
+          attempts: 0,
           availableAt: now,
           lastError: null,
         })
-        .where(and(eq(outboxEvents.id, parsedUuid.data), eq(outboxEvents.status, 'failed')))
+        .where(
+          and(
+            eq(outboxEvents.id, parsedUuid.data),
+            eq(outboxEvents.status, 'failed'),
+            gte(outboxEvents.attempts, OUTBOX_MAX_ATTEMPTS),
+          ),
+        )
         .returning({ id: outboxEvents.id });
 
       if (!retried) {

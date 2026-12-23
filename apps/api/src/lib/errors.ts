@@ -1,3 +1,4 @@
+import { redactSecrets } from '@queueos/config';
 import { ERROR_CODES, type ErrorCode } from '@queueos/contracts';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
@@ -87,7 +88,7 @@ export function registerErrorHandler(
       : 500;
 
   if (statusCode >= 500) {
-    request.log.error({ err: error, requestId }, 'Unhandled API error');
+    request.log.error({ err: redactSecrets(error), requestId }, 'Unhandled API error');
   }
 
   const message = statusCode >= 500 ? 'Internal server error' : error.message;

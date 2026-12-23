@@ -44,7 +44,7 @@ export default function CounterConsolePage() {
   const { counterId: routeCounterId } = useParams<{ counterId?: string }>();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { user, activeMembership, isBootstrapping } = useAuth();
+  const { user, activeMembership, accessToken, isBootstrapping } = useAuth();
 
   const [selectedBranchId, setSelectedBranchId] = useState(
     activeMembership?.branchId ?? '',
@@ -117,10 +117,13 @@ export default function CounterConsolePage() {
     refetchInterval: 10_000,
   });
 
-  const primarySessionId = todayQuery.data?.sessions[0]?.queueSessionId ?? null;
-  const streamUrl = primarySessionId
-    ? `/api/v1/queues/${encodeURIComponent(primarySessionId)}/stream`
-    : null;
+  const streamUrls = useMemo(
+    () =>
+      (todayQuery.data?.sessions ?? []).map(
+        (s) => `/api/v1/queues/${encodeURIComponent(s.queueSessionId)}/stream`,
+      ),
+    [todayQuery.data?.sessions],
+  );
 
   const invalidateAll = () => {
     void qc.invalidateQueries({ queryKey: ['staff-counters', selectedBranchId] });
@@ -128,8 +131,9 @@ export default function CounterConsolePage() {
   };
 
   const { connectionState } = useQueueSse({
-    streamUrl,
-    enabled: Boolean(user && streamUrl),
+    streamUrls,
+    accessToken,
+    enabled: Boolean(user && accessToken && streamUrls.length > 0),
     onEvent: invalidateAll,
     onPollFallback: () => {
       void countersQuery.refetch();
@@ -154,7 +158,7 @@ export default function CounterConsolePage() {
 
   const grace = computeGraceCountdown(
     activeToken?.calledAt,
-    activeCounter?.noShowGraceSeconds ?? 120,
+    activeCounter?.noShowGraceSeconds ?? 180,
     nowMs,
   );
 
@@ -686,7 +690,10 @@ export default function CounterConsolePage() {
             <select
               id="tr-service"
               value={transferServiceId}
-              onChange={(e) => setTransferServiceId(e.target.value)}
+              onChange={(e) => {
+                setTransferServiceId(e.target.value);
+                transferKeyRef.current = createIdempotencyKey('tr');
+              }}
               className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
             >
               {(servicesQuery.data ?? []).map((s) => (
@@ -704,7 +711,10 @@ export default function CounterConsolePage() {
             <select
               id="tr-counter"
               value={transferCounterId}
-              onChange={(e) => setTransferCounterId(e.target.value)}
+              onChange={(e) => {
+                setTransferCounterId(e.target.value);
+                transferKeyRef.current = createIdempotencyKey('tr');
+              }}
               className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
             >
               <option value="">Any open counter</option>
@@ -726,7 +736,10 @@ export default function CounterConsolePage() {
               required
               minLength={2}
               value={transferReason}
-              onChange={(e) => setTransferReason(e.target.value)}
+              onChange={(e) => {
+                setTransferReason(e.target.value);
+                transferKeyRef.current = createIdempotencyKey('tr');
+              }}
               placeholder="Requires lab blood draw before consultation"
               className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3.5 py-2 text-sm"
             />

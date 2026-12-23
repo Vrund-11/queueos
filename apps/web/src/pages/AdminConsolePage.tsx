@@ -13,7 +13,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AppShell, EmptyState, ErrorAlert, SkeletonCard } from '../components/ui.js';
 import {
@@ -86,12 +86,15 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
   const [holUntil, setHolUntil] = useState('14:00');
 
   // Policy draft
+  const [policyServiceId, setPolicyServiceId] = useState<string>('');
   const [policyDraft, setPolicyDraft] = useState<QueuePolicyRecord | null>(null);
+  const holDateTouchedRef = useRef(false);
 
-  // Member form
+  // Member & Invitation state
   const [memEmail, setMemEmail] = useState('');
   const [memRole, setMemRole] = useState<Role>('service_agent');
   const [memBranchId, setMemBranchId] = useState('');
+  const [lastInviteLink, setLastInviteLink] = useState<string | null>(null);
 
   // Platform org form
   const [orgName, setOrgName] = useState('');
@@ -109,6 +112,17 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
       setSelectedBranchId(activeMembership?.branchId ?? branchesQuery.data[0]!.id);
     }
   }, [branchesQuery.data, selectedBranchId, activeMembership?.branchId]);
+
+  const selectedBranch = useMemo(
+    () => branchesQuery.data?.find((b) => b.id === selectedBranchId) ?? null,
+    [branchesQuery.data, selectedBranchId],
+  );
+
+  useEffect(() => {
+    if (selectedBranch && !holDateTouchedRef.current) {
+      setHolDate(todayIsoDate(selectedBranch.timezone));
+    }
+  }, [selectedBranch]);
 
   const servicesQuery = useQuery({
     queryKey: ['admin-services'],
@@ -132,15 +146,22 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
     if (hoursQuery.data && hoursQuery.data.length > 0) {
       const normalized = WEEKDAYS.map((_, wd) => {
         const existing = hoursQuery.data.find((h) => h.weekday === wd);
-        return (
-          existing ?? {
+        if (!existing) {
+          return {
             weekday: wd,
             isClosed: true,
             opensAt: null,
             closesAt: null,
             breakPeriods: [],
-          }
-        );
+          };
+        }
+        return {
+          weekday: wd,
+          isClosed: existing.isClosed,
+          opensAt: existing.isClosed ? null : (existing.opensAt?.slice(0, 5) ?? '09:00'),
+          closesAt: existing.isClosed ? null : (existing.closesAt?.slice(0, 5) ?? '17:00'),
+          breakPeriods: existing.isClosed ? [] : (existing.breakPeriods ?? []),
+        };
       });
       setHoursDraft(normalized);
     }
@@ -159,16 +180,35 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
   });
 
   useEffect(() => {
-    if (policiesQuery.data && policiesQuery.data.length > 0) {
-      setPolicyDraft(policiesQuery.data[0]!);
-    } else {
+    const list = policiesQuery.data ?? [];
+    if (list.length === 0) {
       setPolicyDraft(null);
+      return;
     }
-  }, [policiesQuery.data]);
+    const targetServiceId = policyServiceId || null;
+    const match = list.find((p) => p.serviceId === targetServiceId);
+    if (match) {
+      setPolicyDraft(match);
+    } else {
+      const branchDefault = list.find((p) => p.serviceId === null) ?? list[0]!;
+      setPolicyDraft({
+        ...branchDefault,
+        id: '',
+        serviceId: targetServiceId,
+        ruleVersion: 1,
+      });
+    }
+  }, [policiesQuery.data, policyServiceId]);
 
   const membersQuery = useQuery({
     queryKey: ['admin-members'],
     queryFn: () => queueApi.listMemberships(),
+    enabled: Boolean(user && tab === 'members'),
+  });
+
+  const invitationsQuery = useQuery({
+    queryKey: ['admin-invitations'],
+    queryFn: () => queueApi.listInvitations(),
     enabled: Boolean(user && tab === 'members'),
   });
 
@@ -253,7 +293,17 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
   });
 
   const saveHoursMut = useMutation({
-    mutationFn: () => queueApi.putOperatingHours(selectedBranchId, hoursDraft),
+    mutationFn: () =>
+      queueApi.putOperatingHours(
+        selectedBranchId,
+        hoursDraft.map((entry) => ({
+          weekday: entry.weekday,
+          isClosed: entry.isClosed,
+          opensAt: entry.isClosed ? null : (entry.opensAt?.slice(0, 5) ?? '09:00'),
+          closesAt: entry.isClosed ? null : (entry.closesAt?.slice(0, 5) ?? '17:00'),
+          breakPeriods: entry.isClosed ? [] : (entry.breakPeriods ?? []),
+        })),
+      ),
     onSuccess: () => {
       setNotice('Operating hours saved.');
       void qc.invalidateQueries({ queryKey: ['admin-hours', selectedBranchId] });
@@ -285,7 +335,7 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
   const savePolicyMut = useMutation({
     mutationFn: () => {
       if (!policyDraft) throw new Error('No policy loaded');
-      return queueApi.updateQueuePolicy(policyDraft.id, {
+      const payload = {
         orderingMode: policyDraft.orderingMode,
         appointmentPriorityBoost: policyDraft.appointmentPriorityBoost,
         accessibilityPriorityBoost: policyDraft.accessibilityPriorityBoost,
@@ -301,7 +351,15 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
         dstAmbiguousPolicy: policyDraft.dstAmbiguousPolicy,
         transferPolicyJson: policyDraft.transferPolicyJson,
         slaTargetWaitMinutes: policyDraft.slaTargetWaitMinutes,
-      });
+      };
+      if (!policyDraft.id) {
+        return queueApi.createQueuePolicy({
+          branchId: selectedBranchId,
+          serviceId: policyServiceId || null,
+          ...payload,
+        });
+      }
+      return queueApi.updateQueuePolicy(policyDraft.id, payload);
     },
     onSuccess: () => {
       setNotice('Queue policy saved and rule version incremented for new sessions.');
@@ -316,10 +374,24 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
         role: memRole,
         branchId: memBranchId || null,
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       setMemEmail('');
-      setNotice('Membership updated.');
+      setLastInviteLink(res.acceptUrl ?? null);
+      setNotice(
+        res.invitation
+          ? `Invitation sent to ${res.invitation.email}. Staff must accept before gaining access.`
+          : 'Membership updated.',
+      );
       void qc.invalidateQueries({ queryKey: ['admin-members'] });
+      void qc.invalidateQueries({ queryKey: ['admin-invitations'] });
+    },
+  });
+
+  const revokeInviteMut = useMutation({
+    mutationFn: (id: string) => queueApi.revokeInvitation(id),
+    onSuccess: () => {
+      setNotice('Invitation revoked.');
+      void qc.invalidateQueries({ queryKey: ['admin-invitations'] });
     },
   });
 
@@ -964,7 +1036,10 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
                     type="date"
                     required
                     value={holDate}
-                    onChange={(e) => setHolDate(e.target.value)}
+                    onChange={(e) => {
+                      holDateTouchedRef.current = true;
+                      setHolDate(e.target.value);
+                    }}
                     className="mt-1 min-h-10 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 font-heading text-xs"
                   />
                 </div>
@@ -1054,6 +1129,24 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
       {/* QUEUE POLICIES & DST OVERRIDES */}
       {tab === 'policies' && (
         <section className="rounded-xl border border-[#E0F0F8] bg-white p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#475569]">
+              <span>Policy Scope</span>
+              <select
+                aria-label="Policy scope"
+                value={policyServiceId}
+                onChange={(e) => setPolicyServiceId(e.target.value)}
+                className="min-h-10 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-sm font-medium text-[#0F172A]"
+              >
+                <option value="">Branch Default (all services)</option>
+                {(servicesQuery.data ?? []).map((s) => (
+                  <option key={s.id} value={s.id}>
+                    Service Override: {s.name} ({s.code})
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           {policiesQuery.isLoading ? (
             <SkeletonCard lines={4} />
           ) : !policyDraft ? (
@@ -1072,7 +1165,8 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E0F0F8] pb-4">
                 <div>
                   <h2 className="font-heading text-lg font-bold text-[#0F172A]">
-                    Queue Policy &amp; DST Overrides · Rule v{policyDraft.ruleVersion}
+                    Queue Policy &amp; DST Overrides ·{' '}
+                    {policyDraft.id ? `Rule v${policyDraft.ruleVersion}` : 'New Service Override'}
                   </h2>
                   <p className="text-xs text-[#475569]">
                     Saving updates increments rule_version for newly created queue sessions.
@@ -1084,7 +1178,13 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
                   className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-[#059669] px-5 py-2 text-sm font-semibold text-black hover:opacity-90"
                 >
                   <Save className="h-4 w-4" aria-hidden="true" />
-                  <span>{savePolicyMut.isPending ? 'Saving...' : 'Save Policy'}</span>
+                  <span>
+                    {savePolicyMut.isPending
+                      ? 'Saving...'
+                      : policyDraft.id
+                        ? 'Save Policy'
+                        : 'Create Service Policy'}
+                  </span>
                 </button>
               </div>
 
@@ -1317,7 +1417,18 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
           </section>
 
           <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-5">
-            <h2 className="font-heading text-base font-bold text-[#0F172A]">Assign Role</h2>
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">Invite Staff Member</h2>
+            <p className="mt-1 text-xs text-[#475569]">
+              Staff must explicitly accept the email invitation before gaining tenant access.
+            </p>
+            {lastInviteLink && (
+              <div className="mt-3 rounded-lg border border-[#0284C7]/40 bg-[#EFF7FB] p-3 text-xs">
+                <div className="font-semibold text-[#0F172A]">Dev Invitation Accept URL</div>
+                <code className="mt-1 block break-all font-heading text-[11px] text-[#0284C7]">
+                  {lastInviteLink}
+                </code>
+              </div>
+            )}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1377,9 +1488,37 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
                 disabled={addMemberMut.isPending}
                 className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black hover:opacity-90"
               >
-                Assign Staff Member
+                {addMemberMut.isPending ? 'Sending...' : 'Send Staff Invitation'}
               </button>
             </form>
+
+            {(invitationsQuery.data ?? []).length > 0 && (
+              <div className="mt-6 border-t border-[#E0F0F8] pt-4">
+                <h3 className="font-heading text-xs font-bold uppercase tracking-wide text-[#475569]">
+                  Pending Invitations
+                </h3>
+                <div className="mt-2 space-y-2">
+                  {invitationsQuery.data!.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <div className="font-semibold text-[#0F172A]">{inv.email}</div>
+                        <div className="font-heading text-[#475569]">{inv.role}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => revokeInviteMut.mutate(inv.id)}
+                        className="rounded border border-[#DC2626]/40 px-2.5 py-1 font-semibold text-[#991B1B]"
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
         </div>
       )}
