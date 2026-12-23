@@ -44,7 +44,7 @@ export default function CounterConsolePage() {
   const { counterId: routeCounterId } = useParams<{ counterId?: string }>();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { user, activeMembership, accessToken, isBootstrapping } = useAuth();
+  const { user, activeMembership, activeRole, accessToken, isBootstrapping } = useAuth();
 
   const [selectedBranchId, setSelectedBranchId] = useState(
     activeMembership?.branchId ?? '',
@@ -54,6 +54,8 @@ export default function CounterConsolePage() {
   const [whyOpen, setWhyOpen] = useState(false);
   const [emptyQueueNotice, setEmptyQueueNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [noShowReasonOpen, setNoShowReasonOpen] = useState(false);
+  const [noShowReason, setNoShowReason] = useState('');
 
   const [transferToken, setTransferToken] = useState<QueueTokenItem | null>(null);
   const [transferServiceId, setTransferServiceId] = useState('');
@@ -73,11 +75,24 @@ export default function CounterConsolePage() {
     enabled: Boolean(user),
   });
 
+  const isBranchLocked = Boolean(
+    activeMembership?.branchId && activeRole !== 'org_admin' && !user?.isPlatformAdmin,
+  );
+  const visibleBranches = useMemo(
+    () =>
+      isBranchLocked && activeMembership?.branchId
+        ? (branchesQuery.data ?? []).filter((b) => b.id === activeMembership.branchId)
+        : (branchesQuery.data ?? []),
+    [branchesQuery.data, isBranchLocked, activeMembership?.branchId],
+  );
+
   useEffect(() => {
-    if (!selectedBranchId && branchesQuery.data && branchesQuery.data.length > 0) {
-      setSelectedBranchId(activeMembership?.branchId ?? branchesQuery.data[0]!.id);
+    if (!selectedBranchId && visibleBranches.length > 0) {
+      setSelectedBranchId(activeMembership?.branchId ?? visibleBranches[0]!.id);
+    } else if (isBranchLocked && activeMembership?.branchId && selectedBranchId !== activeMembership.branchId) {
+      setSelectedBranchId(activeMembership.branchId);
     }
-  }, [branchesQuery.data, selectedBranchId, activeMembership?.branchId]);
+  }, [visibleBranches, selectedBranchId, isBranchLocked, activeMembership?.branchId]);
 
   const countersQuery = useQuery({
     queryKey: ['staff-counters', selectedBranchId],
@@ -88,6 +103,12 @@ export default function CounterConsolePage() {
 
   useEffect(() => {
     if (countersQuery.data && countersQuery.data.length > 0) {
+      if (routeCounterId && countersQuery.data.some((c) => c.id === routeCounterId)) {
+        if (selectedCounterId !== routeCounterId) {
+          setSelectedCounterId(routeCounterId);
+        }
+        return;
+      }
       const exists = countersQuery.data.some((c) => c.id === selectedCounterId);
       if (!exists) {
         const preferred =
@@ -95,7 +116,7 @@ export default function CounterConsolePage() {
         setSelectedCounterId(preferred.id);
       }
     }
-  }, [countersQuery.data, selectedCounterId]);
+  }, [countersQuery.data, selectedCounterId, routeCounterId]);
 
   const activeCounter = useMemo(
     () => countersQuery.data?.find((c) => c.id === selectedCounterId) ?? null,
@@ -200,10 +221,34 @@ export default function CounterConsolePage() {
     },
   });
 
+  const activeExplanation = useMemo<SelectionExplanation | null>(() => {
+    if (!activeToken) return null;
+    if (lastSelection && lastSelection.tokenId === activeToken.id) return lastSelection;
+    return activeToken.selectionExplanation ?? null;
+  }, [activeToken, lastSelection]);
+
+  const compatibleTransferCounters = useMemo(() => {
+    if (!transferServiceId) return [];
+    return (countersQuery.data ?? []).filter((c) => {
+      if (!c.active) return false;
+      const bound = c.serviceIds ?? c.services?.map((s) => s.id) ?? [];
+      return bound.includes(transferServiceId);
+    });
+  }, [countersQuery.data, transferServiceId]);
+
+  const canOverrideNoShow =
+    activeRole === 'branch_manager' || activeRole === 'org_admin' || Boolean(user?.isPlatformAdmin);
+  const requeueExhausted = Boolean(
+    activeToken &&
+      (activeCounter?.allowRequeueOnNotReady === false ||
+        (activeToken.requeueCount ?? 0) >= (activeCounter?.maxRequeueCount ?? 1)),
+  );
+
   const tokenActionMut = useMutation({
     mutationFn: (vars: {
       tokenId: string;
       action: 'start' | 'complete' | 'no-show' | 'requeue' | 'abandon';
+      overrideReason?: string;
     }) => {
       switch (vars.action) {
         case 'start':
@@ -211,14 +256,18 @@ export default function CounterConsolePage() {
         case 'complete':
           return queueApi.completeToken(vars.tokenId);
         case 'no-show':
-          return queueApi.noShowToken(vars.tokenId);
+          return queueApi.noShowToken(vars.tokenId, vars.overrideReason);
         case 'requeue':
           return queueApi.requeueToken(vars.tokenId);
         case 'abandon':
           return queueApi.abandonToken(vars.tokenId);
       }
     },
-    onSuccess: invalidateAll,
+    onSuccess: () => {
+      setNoShowReasonOpen(false);
+      setNoShowReason('');
+      invalidateAll();
+    },
   });
 
   const transferMut = useMutation({
@@ -280,10 +329,11 @@ export default function CounterConsolePage() {
           <select
             aria-label="Select branch"
             value={selectedBranchId}
+            disabled={isBranchLocked}
             onChange={(e) => setSelectedBranchId(e.target.value)}
-            className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm font-medium text-[#0F172A]"
+            className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm font-medium text-[#0F172A] disabled:opacity-70"
           >
-            {(branchesQuery.data ?? []).map((b) => (
+            {visibleBranches.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
               </option>
@@ -479,31 +529,46 @@ export default function CounterConsolePage() {
                           </button>
                           <button
                             type="button"
-                            disabled={tokenActionMut.isPending}
+                            disabled={tokenActionMut.isPending || requeueExhausted}
+                            title={
+                              requeueExhausted
+                                ? 'Requeue disabled or maximum requeue limit reached'
+                                : undefined
+                            }
                             onClick={() =>
                               tokenActionMut.mutate({
                                 tokenId: activeToken.id,
                                 action: 'requeue',
                               })
                             }
-                            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-[#0284C7] bg-white px-4 py-2 text-sm font-semibold text-[#0F172A] hover:bg-[#EFF7FB]"
+                            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-[#0284C7] bg-white px-4 py-2 text-sm font-semibold text-[#0F172A] hover:bg-[#EFF7FB] disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             <RotateCcw className="h-4 w-4" aria-hidden="true" />
                             <span>Requeue</span>
                           </button>
                           <button
                             type="button"
-                            disabled={tokenActionMut.isPending}
-                            onClick={() =>
+                            disabled={
+                              tokenActionMut.isPending || (!grace.isExpired && !canOverrideNoShow)
+                            }
+                            onClick={() => {
+                              if (!grace.isExpired && canOverrideNoShow) {
+                                setNoShowReasonOpen(true);
+                                return;
+                              }
                               tokenActionMut.mutate({
                                 tokenId: activeToken.id,
                                 action: 'no-show',
-                              })
-                            }
-                            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-[#DC2626] px-4 py-2 text-sm font-semibold text-white hover:opacity-90"
+                              });
+                            }}
+                            className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-[#DC2626] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             <UserX className="h-4 w-4" aria-hidden="true" />
-                            <span>No-Show</span>
+                            <span>
+                              {!grace.isExpired && canOverrideNoShow
+                                ? 'No-Show (Override)'
+                                : 'No-Show'}
+                            </span>
                           </button>
                         </>
                       )}
@@ -543,7 +608,7 @@ export default function CounterConsolePage() {
                     </div>
 
                     {/* Why selected? Explanation Drawer */}
-                    {lastSelection && lastSelection.tokenId === activeToken.id && (
+                    {activeExplanation && activeExplanation.tokenId === activeToken.id && (
                       <div className="rounded-xl border border-[#E0F0F8] bg-[#EFF7FB]">
                         <button
                           type="button"
@@ -552,7 +617,7 @@ export default function CounterConsolePage() {
                           className="flex min-h-11 w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-[#0F172A]"
                         >
                           <span className="font-heading">
-                            Why selected? ({formatSelectionReason(lastSelection.reason, lastSelection.ruleVersion)})
+                            Why selected? ({formatSelectionReason(activeExplanation.reason, activeExplanation.ruleVersion)})
                           </span>
                           {whyOpen ? (
                             <ChevronUp className="h-4 w-4" aria-hidden="true" />
@@ -565,37 +630,37 @@ export default function CounterConsolePage() {
                             <div>
                               <dt className="text-[#475569]">Ordering Mode</dt>
                               <dd className="font-heading font-semibold text-[#0F172A]">
-                                {lastSelection.factors.orderingMode}
+                                {activeExplanation.factors.orderingMode}
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[#475569]">Computed Priority</dt>
                               <dd className="font-heading font-semibold tabular-nums text-[#0F172A]">
-                                {lastSelection.factors.computedPriority}
+                                {activeExplanation.factors.computedPriority}
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[#475569]">Wait Seconds</dt>
                               <dd className="font-heading font-semibold tabular-nums text-[#0F172A]">
-                                {lastSelection.factors.waitingSeconds}s
+                                {activeExplanation.factors.waitingSeconds}s
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[#475569]">Appointment Boost</dt>
                               <dd className="font-heading font-semibold tabular-nums text-[#0F172A]">
-                                +{lastSelection.factors.appointmentBoost}
+                                +{activeExplanation.factors.appointmentBoost}
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[#475569]">Accessibility Boost</dt>
                               <dd className="font-heading font-semibold tabular-nums text-[#0F172A]">
-                                +{lastSelection.factors.accessibilityBoost}
+                                +{activeExplanation.factors.accessibilityBoost}
                               </dd>
                             </div>
                             <div>
                               <dt className="text-[#475569]">Tie-Breaker</dt>
                               <dd className="font-heading font-semibold text-[#0F172A]">
-                                {lastSelection.factors.tieBreaker}
+                                {activeExplanation.factors.tieBreaker}
                               </dd>
                             </div>
                           </dl>
@@ -692,6 +757,7 @@ export default function CounterConsolePage() {
               value={transferServiceId}
               onChange={(e) => {
                 setTransferServiceId(e.target.value);
+                setTransferCounterId('');
                 transferKeyRef.current = createIdempotencyKey('tr');
               }}
               className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
@@ -717,8 +783,8 @@ export default function CounterConsolePage() {
               }}
               className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
             >
-              <option value="">Any open counter</option>
-              {(countersQuery.data ?? []).map((c) => (
+              <option value="">Any compatible counter</option>
+              {compatibleTransferCounters.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name} ({c.status})
                 </option>
@@ -751,6 +817,52 @@ export default function CounterConsolePage() {
             className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black hover:opacity-90 disabled:opacity-50"
           >
             {transferMut.isPending ? 'Transferring...' : 'Confirm Transfer'}
+          </button>
+        </form>
+      </Modal>
+
+      <Modal
+        open={noShowReasonOpen}
+        onClose={() => setNoShowReasonOpen(false)}
+        title={`Override No-Show Grace · ${activeToken?.displayCode ?? ''}`}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!activeToken || !noShowReason.trim()) return;
+            tokenActionMut.mutate({
+              tokenId: activeToken.id,
+              action: 'no-show',
+              overrideReason: noShowReason.trim(),
+            });
+          }}
+          className="space-y-4"
+        >
+          <p className="text-xs text-[#475569]">
+            Grace period ({grace.formatted} remaining) has not expired. Provide an audit override
+            reason to mark no-show immediately.
+          </p>
+          <div>
+            <label htmlFor="ns-reason" className="block text-sm font-semibold text-[#0F172A]">
+              Override reason (required)
+            </label>
+            <input
+              id="ns-reason"
+              type="text"
+              required
+              minLength={2}
+              value={noShowReason}
+              onChange={(e) => setNoShowReason(e.target.value)}
+              placeholder="Visitor left building"
+              className="mt-1.5 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3.5 py-2 text-sm"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={!noShowReason.trim() || tokenActionMut.isPending}
+            className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-[#DC2626] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
+          >
+            {tokenActionMut.isPending ? 'Confirming...' : 'Confirm Early No-Show'}
           </button>
         </form>
       </Modal>

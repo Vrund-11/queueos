@@ -2,7 +2,12 @@ import { createHash, createHmac } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { hash } from '@node-rs/argon2';
 import { loadDotEnvFile, loadEnv, type AppEnv } from '@queueos/config';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import {
+  computeBusinessDate,
+  computePublicTokenExpiry,
+  generateDstSafeSlots,
+} from '../lib/dst-slots.js';
 import { createDbClient, type Database } from './client.js';
 import {
   appointments,
@@ -147,11 +152,51 @@ export async function seedDatabase(env: AppEnv): Promise<void> {
       isPlatformAdmin: true,
     });
 
-    const businessDate = '2026-12-22';
-    const slotStart = new Date('2026-12-22T15:00:00.000Z');
-    const slotEnd = new Date('2026-12-22T15:30:00.000Z');
+    const now = new Date();
 
     for (const orgSpec of ORG_SPECS) {
+      const primaryTz = orgSpec.branches[0]?.timezone ?? orgSpec.timezone;
+      const businessDate = computeBusinessDate(now, primaryTz);
+      const tomorrowDate = computeBusinessDate(
+        new Date(now.getTime() + 86_400_000),
+        primaryTz,
+      );
+      const defaultHours = {
+        isClosed: false,
+        opensAt: '09:00:00',
+        closesAt: '17:00:00',
+        breakPeriods: [{ start: '13:00', end: '13:30' }],
+      };
+      const todaySlots = generateDstSafeSlots({
+        date: businessDate,
+        timeZone: primaryTz,
+        slotDurationMinutes: 30,
+        operatingHours: defaultHours,
+        holidays: [],
+        dstAmbiguousPolicy: 'first_occurrence_only',
+        now,
+        filterPast: true,
+      });
+      const tomorrowSlots = generateDstSafeSlots({
+        date: tomorrowDate,
+        timeZone: primaryTz,
+        slotDurationMinutes: 30,
+        operatingHours: defaultHours,
+        holidays: [],
+        dstAmbiguousPolicy: 'first_occurrence_only',
+        now,
+        filterPast: false,
+      });
+      const chosenSlot = todaySlots[0] ?? tomorrowSlots[0];
+      const apptBusinessDate = todaySlots[0] ? businessDate : tomorrowDate;
+      const slotStart = chosenSlot
+        ? new Date(chosenSlot.slotStartUtc)
+        : new Date(now.getTime() + 3_600_000);
+      const slotEnd = chosenSlot
+        ? new Date(chosenSlot.slotEndUtc)
+        : new Date(slotStart.getTime() + 30 * 60_000);
+      const slotUtcOffset =
+        chosenSlot?.utcOffset ?? (orgSpec.timezone === 'America/New_York' ? '-05:00' : '+00:00');
       const orgId = deterministicUuid(`org:${orgSpec.slug}`);
       await db
         .insert(organisations)
@@ -339,7 +384,7 @@ export async function seedDatabase(env: AppEnv): Promise<void> {
         })
         .onConflictDoNothing();
 
-      const bucketId = deterministicUuid(`bucket:${orgSpec.slug}:gen-1`);
+      const bucketId = deterministicUuid(`bucket:${orgSpec.slug}:${apptBusinessDate}:gen-1`);
       await db
         .insert(slotBuckets)
         .values({
@@ -354,30 +399,56 @@ export async function seedDatabase(env: AppEnv): Promise<void> {
         })
         .onConflictDoNothing();
 
-      const appointmentId = deterministicUuid(`appointment:${orgSpec.slug}:1`);
-      const manageTokenHash = createHmac('sha256', env.PUBLIC_TOKEN_HMAC_SECRET)
-        .update(`seed-manage-${orgSpec.slug}`)
-        .digest('hex');
+      const [actualBucket] = await db
+        .select({ id: slotBuckets.id })
+        .from(slotBuckets)
+        .where(
+          and(
+            eq(slotBuckets.branchId, primaryBranchId),
+            eq(slotBuckets.serviceId, genServiceId),
+            eq(slotBuckets.slotStart, slotStart),
+          ),
+        )
+        .limit(1);
 
-      await db
-        .insert(appointments)
-        .values({
-          id: appointmentId,
-          organisationId: orgId,
-          branchId: primaryBranchId,
-          serviceId: genServiceId,
-          customerId,
-          slotBucketId: bucketId,
-          slotStart,
-          slotEnd,
-          slotUtcOffset: orgSpec.timezone === 'America/New_York' ? '-05:00' : '+00:00',
-          businessDate,
-          slotCapacitySnapshot: 1,
-          status: 'booked',
-          confirmationCode: `QS-${orgSpec.slug.slice(0, 3).toUpperCase()}01`,
-          publicManageTokenHash: manageTokenHash,
-        })
-        .onConflictDoNothing();
+      const confirmationCode = `QS-${orgSpec.slug.slice(0, 3).toUpperCase()}01`;
+      const [existingAppt] = await db
+        .select({ id: appointments.id })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.organisationId, orgId),
+            eq(appointments.confirmationCode, confirmationCode),
+          ),
+        )
+        .limit(1);
+
+      if (!existingAppt && actualBucket) {
+        const appointmentId = deterministicUuid(`appointment:${orgSpec.slug}:${apptBusinessDate}:1`);
+        const manageTokenHash = createHmac('sha256', env.PUBLIC_TOKEN_HMAC_SECRET)
+          .update(`seed-manage-${orgSpec.slug}`)
+          .digest('hex');
+
+        await db
+          .insert(appointments)
+          .values({
+            id: appointmentId,
+            organisationId: orgId,
+            branchId: primaryBranchId,
+            serviceId: genServiceId,
+            customerId,
+            slotBucketId: actualBucket.id,
+            slotStart,
+            slotEnd,
+            slotUtcOffset,
+            businessDate: apptBusinessDate,
+            slotCapacitySnapshot: 1,
+            status: 'booked',
+            confirmationCode,
+            publicManageTokenHash: manageTokenHash,
+          })
+          .onConflictDoNothing();
+      }
 
       const sessionId = deterministicUuid(`session:${orgSpec.slug}:gen:${businessDate}`);
       await db
@@ -395,68 +466,92 @@ export async function seedDatabase(env: AppEnv): Promise<void> {
         })
         .onConflictDoNothing();
 
-      const tokenId = deterministicUuid(`token:${orgSpec.slug}:G-001`);
-      const publicStatusHash = createHmac('sha256', env.PUBLIC_TOKEN_HMAC_SECRET)
-        .update(`seed-status-${orgSpec.slug}`)
-        .digest('hex');
+      const [actualSession] = await db
+        .select({ id: queueSessions.id })
+        .from(queueSessions)
+        .where(
+          and(
+            eq(queueSessions.branchId, primaryBranchId),
+            eq(queueSessions.serviceId, genServiceId),
+            eq(queueSessions.businessDate, businessDate),
+          ),
+        )
+        .limit(1);
 
-      await db
-        .insert(tokens)
-        .values({
-          id: tokenId,
-          organisationId: orgId,
-          branchId: primaryBranchId,
-          serviceId: genServiceId,
-          queueSessionId: sessionId,
-          customerId,
-          tokenNumber: 1,
-          tokenPrefix: 'G',
-          displayCode: 'G-001',
-          source: 'walk_in',
-          priority: 0,
-          priorityReason: 'fifo',
-          status: 'waiting',
-          publicStatusTokenHash: publicStatusHash,
-          publicTokenExpiresAt: new Date('2026-12-23T23:59:59.000Z'),
-        })
-        .onConflictDoNothing();
+      if (actualSession) {
+        const tokenId = deterministicUuid(`token:${orgSpec.slug}:${businessDate}:G-001`);
+        const publicStatusHash = createHmac('sha256', env.PUBLIC_TOKEN_HMAC_SECRET)
+          .update(`seed-status-${orgSpec.slug}`)
+          .digest('hex');
 
-      await db
-        .insert(queueEvents)
-        .values({
-          id: deterministicUuid(`qevent:${orgSpec.slug}:1`),
-          organisationId: orgId,
-          queueSessionId: sessionId,
-          tokenId,
-          eventType: 'token.created',
-          actorRole: 'receptionist',
-          fromStatus: null,
-          toStatus: 'waiting',
-          reason: 'Initial demo seed walk-in',
-          metadataJson: { displayCode: 'G-001' },
-          sequence: 1,
-        })
-        .onConflictDoNothing();
-
-      await db
-        .insert(sseEvents)
-        .values({
-          organisationId: orgId,
-          branchId: primaryBranchId,
-          queueSessionId: sessionId,
-          queueSequence: 1,
-          eventType: 'queue.token_created',
-          payloadJson: {
-            eventType: 'queue.token_created',
-            queueSessionId: sessionId,
-            sequence: 1,
+        await db
+          .insert(tokens)
+          .values({
+            id: tokenId,
+            organisationId: orgId,
+            branchId: primaryBranchId,
+            serviceId: genServiceId,
+            queueSessionId: actualSession.id,
+            customerId,
+            tokenNumber: 1,
+            tokenPrefix: 'G',
             displayCode: 'G-001',
+            source: 'walk_in',
+            priority: 0,
+            priorityReason: 'fifo',
             status: 'waiting',
-            waitingCount: 1,
-            isEstimate: true,
-          },
-        })
-        .onConflictDoNothing();
+            publicStatusTokenHash: publicStatusHash,
+            publicTokenExpiresAt: computePublicTokenExpiry(businessDate, primaryTz),
+          })
+          .onConflictDoNothing();
+
+        const [actualToken] = await db
+          .select({ id: tokens.id })
+          .from(tokens)
+          .where(
+            and(eq(tokens.queueSessionId, actualSession.id), eq(tokens.tokenNumber, 1)),
+          )
+          .limit(1);
+
+        if (actualToken) {
+          await db
+            .insert(queueEvents)
+            .values({
+              id: deterministicUuid(`qevent:${orgSpec.slug}:${businessDate}:1`),
+              organisationId: orgId,
+              queueSessionId: actualSession.id,
+              tokenId: actualToken.id,
+              eventType: 'token.created',
+              actorRole: 'receptionist',
+              fromStatus: null,
+              toStatus: 'waiting',
+              reason: 'Initial demo seed walk-in',
+              metadataJson: { displayCode: 'G-001' },
+              sequence: 1,
+            })
+            .onConflictDoNothing();
+
+          await db
+            .insert(sseEvents)
+            .values({
+              organisationId: orgId,
+              branchId: primaryBranchId,
+              queueSessionId: actualSession.id,
+              queueSequence: 1,
+              eventType: 'queue.token_created',
+              payloadJson: {
+                eventType: 'queue.token_created',
+                queueSessionId: actualSession.id,
+                sequence: 1,
+                displayCode: 'G-001',
+                status: 'waiting',
+                waitingCount: 1,
+                isEstimate: true,
+              },
+            })
+            .onConflictDoNothing();
+        }
+      }
     }
   } finally {
     await close();

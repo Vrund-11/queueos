@@ -32,7 +32,7 @@ export function extractPublicToken(rawInput: string): string {
 export default function JoinQueuePage() {
   const { branchId: routeBranchId } = useParams<{ branchId?: string }>();
   const navigate = useNavigate();
-  const { user, activeRole } = useAuth();
+  const { user, activeMembership, activeRole } = useAuth();
 
   const [mode, setMode] = useState<'walkin' | 'checkin'>('walkin');
   const [selectedBranchId, setSelectedBranchId] = useState<string>(routeBranchId ?? '');
@@ -101,6 +101,8 @@ export default function JoinQueuePage() {
 
   const isStaff =
     Boolean(user) &&
+    Boolean(selectedBranch?.organisationId) &&
+    activeMembership?.organisationId === selectedBranch?.organisationId &&
     (activeRole === 'receptionist' ||
       activeRole === 'branch_manager' ||
       activeRole === 'org_admin');

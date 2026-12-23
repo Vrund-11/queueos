@@ -136,3 +136,41 @@ export async function publishSseEvents(
     ),
   );
 }
+
+/**
+ * Best-effort invalidation of Redis analytics snapshots for a branch/date after state transitions.
+ */
+export async function invalidateBranchAnalyticsCache(
+  redis: Redis | null,
+  params: { organisationId: string; branchId: string; businessDate: string },
+): Promise<void> {
+  if (!redis || redis.status !== 'ready') {
+    return;
+  }
+  try {
+    const keys: string[] = [
+      `queueos:analytics:${params.organisationId}:${params.branchId}:${params.businessDate}`,
+    ];
+    for (const prefix of ['wait', 'noshow']) {
+      let cursor = '0';
+      do {
+        const [next, batch] = await redis.scan(
+          cursor,
+          'MATCH',
+          `queueos:analytics:${prefix}:${params.organisationId}:${params.branchId}:*`,
+          'COUNT',
+          50,
+        );
+        cursor = next;
+        if (batch.length > 0) {
+          keys.push(...batch);
+        }
+      } while (cursor !== '0');
+    }
+    if (keys.length > 0) {
+      await redis.del(...keys);
+    }
+  } catch {
+    // Non-fatal: cache expires via TTL
+  }
+}

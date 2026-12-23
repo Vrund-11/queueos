@@ -171,7 +171,9 @@ export default function DisplayBoardPage() {
               <span>
                 {connectionState === 'connected'
                   ? 'LIVE'
-                  : `SYNC ${formatUtcTimestamp(lastUpdatedAt ?? board?.updatedAt)}`}
+                  : streamUrls.length === 0 && board
+                    ? `READY · ${formatUtcTimestamp(board.updatedAt)}`
+                    : `SYNC ${formatUtcTimestamp(lastUpdatedAt ?? board?.updatedAt)}`}
               </span>
             </span>
           </div>
@@ -264,15 +266,16 @@ export default function DisplayBoardPage() {
               </div>
             </section>
 
-            {/* Right 40%: Service Queue Summaries & Estimates */}
+            {/* Right 40%: UP NEXT & Service Queue Summaries */}
             <section className="rounded-2xl border border-slate-800 bg-[#0F172A] p-6 lg:col-span-5">
               <h2 className="border-b border-slate-800 pb-4 font-heading text-2xl font-bold tracking-wide text-white">
-                SERVICE QUEUES
+                UP NEXT
               </h2>
 
               <div className="mt-5 space-y-4">
                 {board.services.map((svc) => {
                   const est = formatWaitEstimate(svc.estimatedWaitMinutes, svc.activeCounters);
+                  const upNext = svc.upNext ?? [];
                   return (
                     <div
                       key={svc.serviceId}
@@ -299,6 +302,22 @@ export default function DisplayBoardPage() {
                           </div>
                         </div>
                       </div>
+
+                      {upNext.length > 0 && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                            Next:
+                          </span>
+                          {upNext.map((code) => (
+                            <span
+                              key={code}
+                              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-heading text-sm font-bold tabular-nums text-white"
+                            >
+                              {code}
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3">
                         <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">

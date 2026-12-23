@@ -17,7 +17,7 @@ Walk-in visitors and scheduled customers wait unpredictably because organisation
 | `receptionist` | Assigned branch(es) | Create walk-in tokens, check in arrivals, cancel waiting tokens, view today's queues |
 | `service_agent` | Assigned branch + counters | Open/pause/close counter, call next token, start serving, complete, no-show, requeue (if permitted), transfer, abandon |
 | `branch_manager` | Assigned branch(es) | Configure counters, counter-service bindings, operating hours, holidays, queue policies, view branch analytics |
-| `organisation_admin` | Whole organisation | Manage branches, services, staff memberships, org-wide policies, org analytics |
+| `org_admin` | Whole organisation | Manage branches, services, staff memberships, org-wide policies, org analytics |
 | `platform_admin` | Cross-tenant | Create/suspend tenant organisations, inspect platform health, DLQ/operations |
 
 Unauthenticated visitors may browse public branches/services/availability, read a privacy-safe TV display board, and track a single token via its opaque `public_status_token` (zero PII).

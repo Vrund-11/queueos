@@ -1,5 +1,6 @@
 import {
   ERROR_CODES,
+  QUEUE_SESSION_STATUS_ENUM,
   createWalkInSchema,
   paginationQuerySchema,
   transferTokenSchema,
@@ -40,16 +41,25 @@ import {
   countTokensAhead,
   createWalkInTx,
   overrideTokenPriorityTx,
+  resolveQueuePolicy,
   transferTokenTx,
   transitionTokenTx,
   updateCounterStatusTx,
 } from '../../lib/queue-tx.js';
-import { publishSseEvents } from '../../lib/sse-publish.js';
+import { invalidateBranchAnalyticsCache, publishSseEvents } from '../../lib/sse-publish.js';
 import { createAuthenticatePreHandler } from '../../plugins/auth.js';
 
 const branchParamSchema = z.object({ branchId: uuidSchema });
 const tokenParamSchema = z.object({ tokenId: uuidSchema });
 const counterParamSchema = z.object({ counterId: uuidSchema });
+const queueSessionParamSchema = z.object({ queueSessionId: uuidSchema });
+
+const openQueueSessionBodySchema = z
+  .object({
+    serviceId: uuidSchema,
+    status: z.enum(QUEUE_SESSION_STATUS_ENUM).default('open'),
+  })
+  .strict();
 
 const optionalReasonBodySchema = z
   .object({
@@ -104,6 +114,7 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
         organisationScopeId: auth.isPlatformAdmin ? null : branch.organisationId,
         actorRole,
         actorUserId: auth.userId,
+        customerUserId: null,
         branchId: body.branchId,
         serviceId: body.serviceId,
         customer: body.customer,
@@ -264,6 +275,32 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
         };
       });
 
+      const todayAppointments = await db
+        .select({
+          id: appointments.id,
+          confirmationCode: appointments.confirmationCode,
+          serviceId: appointments.serviceId,
+          serviceName: services.name,
+          serviceCode: services.code,
+          slotStart: appointments.slotStart,
+          slotEnd: appointments.slotEnd,
+          slotUtcOffset: appointments.slotUtcOffset,
+          status: appointments.status,
+          customerName: customers.name,
+        })
+        .from(appointments)
+        .innerJoin(services, eq(appointments.serviceId, services.id))
+        .innerJoin(customers, eq(appointments.customerId, customers.id))
+        .where(
+          and(
+            eq(appointments.branchId, branch.id),
+            eq(appointments.organisationId, branch.organisationId),
+            eq(appointments.businessDate, businessDate),
+            inArray(appointments.status, ['booked', 'checked_in']),
+          ),
+        )
+        .orderBy(asc(appointments.slotStart));
+
       return reply.status(200).send({
         branchId: branch.id,
         branchName: branch.name,
@@ -272,7 +309,243 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
         counters: counterRows,
         sessions: enrichedSessions,
         tokens: formattedTokens,
+        appointments: todayAppointments.map((a) => ({
+          ...a,
+          slotStartUtc: a.slotStart.toISOString(),
+          slotEndUtc: a.slotEnd.toISOString(),
+        })),
       });
+    },
+  );
+
+  app.post(
+    '/api/v1/branches/:branchId/queue-sessions',
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const { branchId } = branchParamSchema.parse(request.params);
+      const body = openQueueSessionBodySchema.parse(request.body);
+
+      const [branch] = await db
+        .select()
+        .from(branches)
+        .where(and(eq(branches.id, branchId), isNull(branches.deletedAt)))
+        .limit(1);
+
+      if (!branch) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Branch not found');
+      }
+
+      resolveActorRoleForScope(auth, branch.organisationId, branch.id, [
+        'receptionist',
+        'branch_manager',
+        'org_admin',
+      ]);
+
+      const [service] = await db
+        .select({ id: services.id })
+        .from(services)
+        .where(
+          and(
+            eq(services.id, body.serviceId),
+            eq(services.organisationId, branch.organisationId),
+            isNull(services.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!service) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Service not found');
+      }
+
+      const policy = await resolveQueuePolicy(db, branch.id, service.id);
+      const businessDate = computeBusinessDate(new Date(), branch.timezone);
+      const now = new Date();
+
+      await db
+        .insert(queueSessions)
+        .values({
+          organisationId: branch.organisationId,
+          branchId: branch.id,
+          serviceId: service.id,
+          businessDate,
+          status: body.status,
+          ruleVersion: policy.ruleVersion,
+          closedAt: body.status === 'closed' ? now : null,
+        })
+        .onConflictDoUpdate({
+          target: [queueSessions.branchId, queueSessions.serviceId, queueSessions.businessDate],
+          set: {
+            status: body.status,
+            closedAt: body.status === 'closed' ? now : null,
+            updatedAt: now,
+          },
+        });
+
+      const [session] = await db
+        .select()
+        .from(queueSessions)
+        .where(
+          and(
+            eq(queueSessions.branchId, branch.id),
+            eq(queueSessions.serviceId, service.id),
+            eq(queueSessions.businessDate, businessDate),
+          ),
+        )
+        .limit(1);
+
+      return reply.status(200).send({ session });
+    },
+  );
+
+  const sessionActions: Array<{ path: string; status: 'open' | 'paused' | 'closed' }> = [
+    { path: '/api/v1/queue-sessions/:queueSessionId/open', status: 'open' },
+    { path: '/api/v1/queue-sessions/:queueSessionId/pause', status: 'paused' },
+    { path: '/api/v1/queue-sessions/:queueSessionId/close', status: 'closed' },
+  ];
+
+  for (const spec of sessionActions) {
+    app.post(spec.path, { preHandler: [authenticate] }, async (request, reply) => {
+      const auth = request.auth!;
+      const { queueSessionId } = queueSessionParamSchema.parse(request.params);
+
+      const [existing] = await db
+        .select()
+        .from(queueSessions)
+        .where(eq(queueSessions.id, queueSessionId))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Queue session not found');
+      }
+
+      resolveActorRoleForScope(auth, existing.organisationId, existing.branchId, [
+        'receptionist',
+        'branch_manager',
+        'org_admin',
+      ]);
+
+      const now = new Date();
+      const [updated] = await db
+        .update(queueSessions)
+        .set({
+          status: spec.status,
+          closedAt: spec.status === 'closed' ? now : null,
+          updatedAt: now,
+        })
+        .where(eq(queueSessions.id, existing.id))
+        .returning();
+
+      return reply.status(200).send({ session: updated });
+    });
+  }
+
+  app.get(
+    '/api/v1/tokens/me',
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const custRows = await db
+        .select({ id: customers.id })
+        .from(customers)
+        .where(and(eq(customers.userId, auth.userId), isNull(customers.deletedAt)));
+
+      if (custRows.length === 0) {
+        return reply.status(200).send({ data: [] });
+      }
+
+      const customerIds = custRows.map((c) => c.id);
+      const rows = await db
+        .select({
+          id: tokens.id,
+          queueSessionId: tokens.queueSessionId,
+          displayCode: tokens.displayCode,
+          source: tokens.source,
+          status: tokens.status,
+          priority: tokens.priority,
+          branchId: tokens.branchId,
+          branchName: branches.name,
+          branchTimezone: branches.timezone,
+          serviceId: tokens.serviceId,
+          serviceName: services.name,
+          averageDurationMinutes: services.averageDurationMinutes,
+          counterName: counters.name,
+          createdAt: tokens.createdAt,
+          updatedAt: tokens.updatedAt,
+        })
+        .from(tokens)
+        .innerJoin(branches, eq(tokens.branchId, branches.id))
+        .innerJoin(services, eq(tokens.serviceId, services.id))
+        .leftJoin(counters, eq(tokens.counterId, counters.id))
+        .where(inArray(tokens.customerId, customerIds))
+        .orderBy(desc(tokens.createdAt))
+        .limit(50);
+
+      const enriched = await Promise.all(
+        rows.map(async (r) => {
+          const status = r.status as TokenStatus;
+          let positionAhead = 0;
+          let activeCounters = 0;
+          let estimatedWaitMinutes: number | null = null;
+          let estimateReason: 'configured_average' | 'rolling_average' | 'no_active_counters' =
+            'configured_average';
+
+          if (status === 'waiting') {
+            const policy = await resolveQueuePolicy(db, r.branchId, r.serviceId);
+            positionAhead = await countTokensAhead(db, {
+              queueSessionId: r.queueSessionId,
+              priority: r.priority,
+              createdAt: r.createdAt,
+              tokenId: r.id,
+              orderingMode: policy.orderingMode,
+            });
+            const [acRow] = await db
+              .select({ count: sql<number>`count(*)::int` })
+              .from(counters)
+              .innerJoin(counterServices, eq(counterServices.counterId, counters.id))
+              .where(
+                and(
+                  eq(counters.branchId, r.branchId),
+                  eq(counters.status, 'open'),
+                  eq(counters.active, true),
+                  isNull(counters.deletedAt),
+                  eq(counterServices.serviceId, r.serviceId),
+                ),
+              );
+            activeCounters = acRow?.count ?? 0;
+            const est = computeEstimatedWait({
+              eligibleAhead: positionAhead,
+              avgDurationMinutes: r.averageDurationMinutes,
+              activeCounters,
+              status,
+            });
+            estimatedWaitMinutes = est.estimatedWaitMinutes;
+            estimateReason = est.estimateReason;
+          }
+
+          return {
+            id: r.id,
+            queueSessionId: r.queueSessionId,
+            displayCode: r.displayCode,
+            source: r.source,
+            status,
+            branchId: r.branchId,
+            branchName: r.branchName,
+            branchTimezone: r.branchTimezone,
+            serviceId: r.serviceId,
+            serviceName: r.serviceName,
+            counterName: r.counterName,
+            positionAhead,
+            activeCounters,
+            estimatedWaitMinutes,
+            estimateReason,
+            createdAt: r.createdAt.toISOString(),
+            updatedAt: r.updatedAt.toISOString(),
+          };
+        }),
+      );
+
+      return reply.status(200).send({ data: enriched });
     },
   );
 
@@ -342,6 +615,8 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
       }
 
       const status = tok.status as TokenStatus;
+      const policy =
+        status === 'waiting' ? await resolveQueuePolicy(db, tok.branchId, tok.serviceId) : null;
       const positionAhead =
         status === 'waiting'
           ? await countTokensAhead(db, {
@@ -349,6 +624,7 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
               priority: tok.priority,
               createdAt: tok.createdAt,
               tokenId: tok.id,
+              orderingMode: policy?.orderingMode,
             })
           : 0;
 
@@ -770,6 +1046,18 @@ export function registerQueueRoutes(app: FastifyInstance, ctx: CoreModulesContex
       });
 
       await publishSseEvents(redis, outcome.emittedEvents);
+      if (
+        spec.targetStatus === 'completed' ||
+        spec.targetStatus === 'no_show' ||
+        spec.targetStatus === 'cancelled' ||
+        spec.targetStatus === 'abandoned'
+      ) {
+        await invalidateBranchAnalyticsCache(redis, {
+          organisationId: outcome.organisationId,
+          branchId: outcome.branchId,
+          businessDate: outcome.businessDate,
+        });
+      }
       return reply.status(200).send({ token: outcome.token });
     });
   }

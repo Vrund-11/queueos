@@ -7,11 +7,11 @@ import {
   uuidSchema,
 } from '@queueos/contracts';
 import { Queue } from 'bullmq';
-import { and, desc, eq, gte, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CoreModulesContext } from '../../app.js';
-import { organisations, outboxEvents } from '../../db/schema/index.js';
+import { branches, counters, organisations, outboxEvents } from '../../db/schema/index.js';
 import { decodeCursor, encodeCursor } from '../../lib/auth-helpers.js';
 import { AppError } from '../../lib/errors.js';
 import { getPgErrorCode } from '../../lib/queue-tx.js';
@@ -134,8 +134,39 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
           ? encodeCursor({ createdAt: last.createdAt.toISOString(), id: last.id })
           : null;
 
+      const orgIds = items.map((o) => o.id);
+      const branchCounts =
+        orgIds.length > 0
+          ? await db
+              .select({
+                organisationId: branches.organisationId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(branches)
+              .where(and(inArray(branches.organisationId, orgIds), isNull(branches.deletedAt)))
+              .groupBy(branches.organisationId)
+          : [];
+      const counterCounts =
+        orgIds.length > 0
+          ? await db
+              .select({
+                organisationId: counters.organisationId,
+                count: sql<number>`count(*)::int`,
+              })
+              .from(counters)
+              .where(and(inArray(counters.organisationId, orgIds), isNull(counters.deletedAt)))
+              .groupBy(counters.organisationId)
+          : [];
+
+      const bMap = new Map(branchCounts.map((r) => [r.organisationId, r.count]));
+      const cMap = new Map(counterCounts.map((r) => [r.organisationId, r.count]));
+
       return reply.status(200).send({
-        data: items,
+        data: items.map((o) => ({
+          ...o,
+          branchCount: bMap.get(o.id) ?? 0,
+          counterCount: cMap.get(o.id) ?? 0,
+        })),
         page: { nextCursor, hasMore },
       });
     },
@@ -212,6 +243,7 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
         attempts: number;
         lastError: string;
         failedAt: string;
+        payload?: unknown;
       }> = failedOutbox.map((ev) => ({
         id: ev.id,
         queue: 'outbox-relay',
@@ -220,9 +252,55 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
         attempts: ev.attempts,
         lastError: redactErrorMessage(ev.lastError ?? 'Outbox relay failed'),
         failedAt: ev.availableAt.toISOString(),
+        payload: ev.payloadJson,
       }));
+      const seenJobIds = new Set(jobs.map((j) => j.jobId));
 
       if (redis && redis.status === 'ready') {
+        const rawDlqItems = await redis.lrange('queueos:dlq:items', 0, 99).catch(() => []);
+        for (const rawItem of rawDlqItems) {
+          try {
+            const parsed = JSON.parse(rawItem) as {
+              id?: string;
+              source?: string;
+              queue?: string;
+              jobId?: string;
+              eventType?: string;
+              attempts?: number;
+              error?: string;
+              payload?: unknown;
+              failedAt?: string;
+            };
+            const itemJobId = parsed.jobId ?? parsed.id;
+            if (!itemJobId) continue;
+            if (seenJobIds.has(itemJobId)) {
+              const existing = jobs.find((j) => j.jobId === itemJobId);
+              if (existing && existing.payload === undefined && parsed.payload !== undefined) {
+                existing.payload = parsed.payload;
+              }
+              continue;
+            }
+            const resolvedJobId =
+              parsed.source === 'bullmq' && parsed.queue && !itemJobId.startsWith('bullmq:')
+                ? `bullmq:${parsed.queue}:${itemJobId}`
+                : itemJobId;
+            if (seenJobIds.has(resolvedJobId)) continue;
+            seenJobIds.add(resolvedJobId);
+            jobs.push({
+              id: parsed.id ?? resolvedJobId,
+              queue: parsed.queue ?? 'dlq',
+              jobId: resolvedJobId,
+              name: parsed.eventType ?? parsed.queue ?? 'dlq-item',
+              attempts: parsed.attempts ?? 0,
+              lastError: redactErrorMessage(parsed.error ?? 'Failed job'),
+              failedAt: parsed.failedAt ?? new Date().toISOString(),
+              payload: parsed.payload,
+            });
+          } catch {
+            // ignore malformed DLQ item
+          }
+        }
+
         for (const queueName of BULLMQ_QUEUES) {
           const queue = getBullQueue(queueName);
           if (!queue) continue;
@@ -231,6 +309,8 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
             const rawId = job.id;
             if (!rawId) continue;
             const compositeId = `bullmq:${queueName}:${rawId}`;
+            if (seenJobIds.has(compositeId)) continue;
+            seenJobIds.add(compositeId);
             jobs.push({
               id: compositeId,
               queue: queueName,
@@ -239,6 +319,7 @@ export function registerPlatformRoutes(app: FastifyInstance, ctx: CoreModulesCon
               attempts: job.attemptsMade ?? 0,
               lastError: redactErrorMessage(job.failedReason ?? 'BullMQ job failed'),
               failedAt: new Date(job.finishedOn ?? job.timestamp ?? Date.now()).toISOString(),
+              payload: job.data,
             });
           }
         }

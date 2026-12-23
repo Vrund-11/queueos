@@ -28,11 +28,27 @@ All screenshots below were captured from the live Vite + Fastify + PostgreSQL 16
 | :---: | :---: |
 | ![QueueOS dark zero-PII waiting-room TV display board](./docs/images/tv-display-board.png) | ![QueueOS agent counter console with active call and up-next queue](./docs/images/counter-console.png) |
 
-### Analytics & Mobile Reception
+### Analytics, Admin & Mobile Reception
 
-| Branch & Queue Analytics (`/analytics` · 1440×900) | Reception Desk Mobile (`/reception` · 375×812) |
+| Branch & Queue Analytics (`/analytics` · 1440×900) | Manager & Admin Console (`/admin/branches` · 1440×900) |
 | :---: | :---: |
-| ![QueueOS branch analytics dashboard with KPI cards and Recharts volume graph](./docs/images/analytics-dashboard.png) | ![QueueOS mobile reception desk view at 375px width](./docs/images/reception-mobile.png) |
+| ![QueueOS branch analytics dashboard with KPI cards and Recharts volume graph](./docs/images/analytics-dashboard.png) | ![QueueOS manager and admin console showing branches, edit/deactivate actions, and add branch form](./docs/images/admin-console.png) |
+
+| Reception Desk Mobile (`/reception` · 375×812) | |
+| :---: | :---: |
+| ![QueueOS mobile reception desk view at 375px width](./docs/images/reception-mobile.png) | |
+
+---
+
+## Key Operational Capabilities
+
+- **Isolated Staff Visitor Customers:** Walk-ins and bookings created by staff associate with distinct visitor `customers` records (`userId: null`) rather than overwriting a shared user-linked profile, while public branch booking/walk-in routes stay isolated from staff `X-Tenant-Org-Id` headers.
+- **Self-Service Appointment Hydration (`/manage/:manageToken`):** Hydrates appointment branch, service, local slot, and branch timezone via `GET /api/v1/public/appointments/:manageToken`, locking branch/service context during atomic reschedule or cancellation.
+- **Branch Initialization & Full Admin CRUD (`/admin/*`):** Supports initial default `operating_hours` and `queue_policy` initialization for newly created branches alongside full CRUD for branches, services, counters (with agent assignment), break periods, org-wide holidays, slot capacity overrides, and staff invitations.
+- **Session Lifecycle & Booked Arrivals Check-In (`/reception`):** Staff can explicitly open, pause, or close daily service queue sessions, search today's booked arrivals by visitor name or confirmation code, and check visitors in to the matching service queue.
+- **Zero-PII `UP NEXT` TV Display (`/display`, `/display/:branchId`):** Streams `NOW CALLING`, `CURRENTLY SERVING`, and per-service `UP NEXT` masked token queues with live SSE updates and `READY` fallback when sessions are idle.
+- **Customer Portal (`/me/appointments`, `/me/tokens`):** Authenticated visitors can track active queue tokens at `/me/tokens`, self check in with instant tracking links, and reschedule appointments inline in branch-local time.
+- **Platform Admin Org Switcher & DLQ Inspector (`/platform/organisations`, `/platform/dlq`):** Platform admins can switch active inspected tenant context via `X-Tenant-Org-Id`, manage tenant statuses/counts, inspect redacted dead-letter job payloads, and confirm retries.
 
 ---
 

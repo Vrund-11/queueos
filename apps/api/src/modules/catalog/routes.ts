@@ -6,6 +6,8 @@ import {
   createCounterSchema,
   createHolidaySchema,
   createServiceSchema,
+  isoDateSchema,
+  overrideSlotBucketSchema,
   putOperatingHoursSchema,
   updateBranchSchema,
   updateCounterSchema,
@@ -13,7 +15,7 @@ import {
   updateServiceSchema,
   uuidSchema,
 } from '@queueos/contracts';
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CoreModulesContext } from '../../app.js';
@@ -26,9 +28,11 @@ import {
   invitations,
   memberships,
   operatingHours,
+  organisations,
   outboxEvents,
   queuePolicies,
   services,
+  slotBuckets,
   tokens,
   users,
 } from '../../db/schema/index.js';
@@ -36,8 +40,13 @@ import {
   requireActiveTenantOrgId,
   resolveActorRoleForScope,
 } from '../../lib/auth-helpers.js';
+import { computeBusinessDate } from '../../lib/dst-slots.js';
 import { AppError } from '../../lib/errors.js';
-import { getPgErrorCode } from '../../lib/queue-tx.js';
+import {
+  getPgErrorCode,
+  resolveQueuePolicy,
+  validateAndResolveBookableSlot,
+} from '../../lib/queue-tx.js';
 import {
   createAuthenticatePreHandler,
   generateOpaqueToken,
@@ -380,6 +389,7 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
               priorityReason: tokens.priorityReason,
               requeueCount: tokens.requeueCount,
               counterId: tokens.counterId,
+              selectionExplanation: tokens.selectionExplanationJson,
               calledAt: tokens.calledAt,
               servingAt: tokens.servingAt,
               createdAt: tokens.createdAt,
@@ -408,6 +418,8 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
             .select({
               branchId: queuePolicies.branchId,
               noShowGraceSeconds: queuePolicies.noShowGraceSeconds,
+              allowRequeueOnNotReady: queuePolicies.allowRequeueOnNotReady,
+              maxRequeueCount: queuePolicies.maxRequeueCount,
             })
             .from(queuePolicies)
             .where(
@@ -418,7 +430,7 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
               ),
             )
         : [];
-    const graceByBranch = new Map(policyRows.map((p) => [p.branchId, p.noShowGraceSeconds]));
+    const policyByBranch = new Map(policyRows.map((p) => [p.branchId, p]));
 
     const servicesByCounter = new Map<string, string[]>();
     for (const link of svcLinks) {
@@ -433,12 +445,15 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
         const boundServices = sIds
           .map((id) => serviceMap.get(id))
           .filter((s): s is { id: string; name: string; code: string } => Boolean(s));
+        const bPolicy = policyByBranch.get(c.branchId);
         return {
           ...c,
           serviceIds: sIds,
           services: boundServices,
           activeToken: c.activeTokenId ? (activeTokenMap.get(c.activeTokenId) ?? null) : null,
-          noShowGraceSeconds: graceByBranch.get(c.branchId) ?? 180,
+          noShowGraceSeconds: bPolicy?.noShowGraceSeconds ?? 180,
+          allowRequeueOnNotReady: bPolicy?.allowRequeueOnNotReady ?? true,
+          maxRequeueCount: bPolicy?.maxRequeueCount ?? 1,
         };
       }),
     });
@@ -750,7 +765,7 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
 
     const conds = [eq(holidays.organisationId, orgId)];
     if (branchId) {
-      conds.push(eq(holidays.branchId, branchId));
+      conds.push(or(eq(holidays.branchId, branchId), isNull(holidays.branchId))!);
     }
 
     const rows = await db
@@ -826,6 +841,180 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
     await db.delete(holidays).where(eq(holidays.id, existing.id));
     return reply.status(200).send({ ok: true });
   });
+
+  // Slot Bucket Capacity Overrides
+  app.get('/api/v1/slot-buckets', { preHandler: [authenticate] }, async (request, reply) => {
+    const auth = request.auth!;
+    const query = z
+      .object({
+        branchId: uuidSchema,
+        serviceId: uuidSchema,
+        date: isoDateSchema,
+      })
+      .parse(request.query);
+
+    const [branch] = await db
+      .select()
+      .from(branches)
+      .where(and(eq(branches.id, query.branchId), isNull(branches.deletedAt)))
+      .limit(1);
+
+    if (!branch) {
+      throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Branch not found');
+    }
+
+    resolveActorRoleForScope(auth, branch.organisationId, branch.id, [
+      'branch_manager',
+      'org_admin',
+    ]);
+
+    const centerMs = Date.parse(`${query.date}T12:00:00Z`);
+    const minWindow = new Date(centerMs - 36 * 3_600_000);
+    const maxWindow = new Date(centerMs + 36 * 3_600_000);
+
+    const rows = await db
+      .select()
+      .from(slotBuckets)
+      .where(
+        and(
+          eq(slotBuckets.branchId, branch.id),
+          eq(slotBuckets.serviceId, query.serviceId),
+          sql`${slotBuckets.slotStart} >= ${minWindow}`,
+          sql`${slotBuckets.slotStart} <= ${maxWindow}`,
+        ),
+      )
+      .orderBy(asc(slotBuckets.slotStart));
+
+    const filtered = rows
+      .filter((b) => computeBusinessDate(b.slotStart, branch.timezone) === query.date)
+      .map((b) => ({
+        id: b.id,
+        branchId: b.branchId,
+        serviceId: b.serviceId,
+        slotStartUtc: b.slotStart.toISOString(),
+        slotEndUtc: b.slotEnd.toISOString(),
+        capacity: b.capacity,
+        bookedCount: b.bookedCount,
+      }));
+
+    return reply.status(200).send({ data: filtered });
+  });
+
+  app.put(
+    '/api/v1/slot-buckets/capacity',
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const body = overrideSlotBucketSchema.parse(request.body);
+
+      const [branch] = await db
+        .select()
+        .from(branches)
+        .where(and(eq(branches.id, body.branchId), isNull(branches.deletedAt)))
+        .limit(1);
+
+      if (!branch) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Branch not found');
+      }
+
+      resolveActorRoleForScope(auth, branch.organisationId, branch.id, [
+        'branch_manager',
+        'org_admin',
+      ]);
+
+      const [service] = await db
+        .select()
+        .from(services)
+        .where(
+          and(
+            eq(services.id, body.serviceId),
+            eq(services.organisationId, branch.organisationId),
+            isNull(services.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!service) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Service not found');
+      }
+
+      const policy = await resolveQueuePolicy(db, branch.id, service.id);
+      const now = new Date();
+      const slot = await validateAndResolveBookableSlot(db, {
+        branchId: branch.id,
+        organisationId: branch.organisationId,
+        branchTimezone: branch.timezone,
+        serviceId: service.id,
+        slotDurationMinutes: service.slotDurationMinutes,
+        slotCapacity: service.slotCapacity,
+        capacityPerDay: null,
+        slotStartIso: body.slotStartUtc,
+        dstAmbiguousPolicy: policy.dstAmbiguousPolicy,
+        now,
+      });
+
+      const updatedBucket = await db.transaction(async (tx) => {
+        await tx
+          .insert(slotBuckets)
+          .values({
+            organisationId: branch.organisationId,
+            branchId: branch.id,
+            serviceId: service.id,
+            slotStart: slot.slotStart,
+            slotEnd: slot.slotEnd,
+            capacity: body.capacity,
+            bookedCount: 0,
+          })
+          .onConflictDoNothing();
+
+        const [locked] = await tx
+          .select()
+          .from(slotBuckets)
+          .where(
+            and(
+              eq(slotBuckets.branchId, branch.id),
+              eq(slotBuckets.serviceId, service.id),
+              eq(slotBuckets.slotStart, slot.slotStart),
+            ),
+          )
+          .for('update')
+          .limit(1);
+
+        if (!locked) {
+          throw new AppError(503, ERROR_CODES.SERVICE_UNAVAILABLE, 'Failed to lock slot bucket');
+        }
+
+        if (body.capacity < locked.bookedCount) {
+          throw new AppError(
+            409,
+            ERROR_CODES.INVALID_TRANSITION,
+            `Cannot reduce slot capacity (${body.capacity}) below booked count (${locked.bookedCount})`,
+            { bookedCount: locked.bookedCount, requestedCapacity: body.capacity },
+          );
+        }
+
+        const [saved] = await tx
+          .update(slotBuckets)
+          .set({ capacity: body.capacity, updatedAt: now })
+          .where(eq(slotBuckets.id, locked.id))
+          .returning();
+
+        return saved!;
+      });
+
+      return reply.status(200).send({
+        slotBucket: {
+          id: updatedBucket.id,
+          branchId: updatedBucket.branchId,
+          serviceId: updatedBucket.serviceId,
+          slotStartUtc: updatedBucket.slotStart.toISOString(),
+          slotEndUtc: updatedBucket.slotEnd.toISOString(),
+          capacity: updatedBucket.capacity,
+          bookedCount: updatedBucket.bookedCount,
+        },
+      });
+    },
+  );
 
   // Queue Policies
   app.get('/api/v1/queue-policies', { preHandler: [authenticate] }, async (request, reply) => {
@@ -1014,6 +1203,7 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
         userId: memberships.userId,
         organisationId: memberships.organisationId,
         branchId: memberships.branchId,
+        branchName: branches.name,
         role: memberships.role,
         status: memberships.status,
         email: users.email,
@@ -1022,6 +1212,7 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
       })
       .from(memberships)
       .innerJoin(users, eq(memberships.userId, users.id))
+      .leftJoin(branches, eq(memberships.branchId, branches.id))
       .where(eq(memberships.organisationId, orgId))
       .orderBy(asc(users.fullName));
 
@@ -1111,6 +1302,11 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
     const tokenHash = sha256Hex(rawToken);
     const expiresAt = new Date(Date.now() + 7 * 86_400_000);
     const acceptUrl = `${env.WEB_ORIGIN.replace(/\/+$/, '')}/invitations/accept?token=${rawToken}`;
+    const [orgRow] = await db
+      .select({ name: organisations.name })
+      .from(organisations)
+      .where(eq(organisations.id, orgId))
+      .limit(1);
 
     const createdInvite = await db.transaction(async (tx) => {
       const [invite] = await tx
@@ -1144,7 +1340,9 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
           email: emailLower,
           role: body.role,
           branchId: body.branchId ?? null,
-          ...(env.NODE_ENV !== 'production' ? { invitationToken: rawToken, acceptUrl } : {}),
+          organisationName: orgRow?.name ?? 'QueueOS',
+          acceptUrl,
+          ...(env.NODE_ENV !== 'production' ? { invitationToken: rawToken } : {}),
           publishSse: false,
         },
       });
@@ -1172,6 +1370,7 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
         id: invitations.id,
         organisationId: invitations.organisationId,
         branchId: invitations.branchId,
+        branchName: branches.name,
         email: invitations.email,
         role: invitations.role,
         expiresAt: invitations.expiresAt,
@@ -1180,6 +1379,7 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
         createdAt: invitations.createdAt,
       })
       .from(invitations)
+      .leftJoin(branches, eq(invitations.branchId, branches.id))
       .where(
         and(
           eq(invitations.organisationId, orgId),
@@ -1197,6 +1397,88 @@ export function registerCatalogRoutes(app: FastifyInstance, ctx: CoreModulesCont
       })),
     });
   });
+
+  app.post(
+    '/api/v1/invitations/:invitationId/resend',
+    { preHandler: [authenticate] },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const orgId = requireActiveTenantOrgId(auth);
+      resolveActorRoleForScope(auth, orgId, null, ['org_admin']);
+      const { invitationId } = invitationParamSchema.parse(request.params);
+
+      const [existing] = await db
+        .select()
+        .from(invitations)
+        .where(
+          and(
+            eq(invitations.id, invitationId),
+            eq(invitations.organisationId, orgId),
+            isNull(invitations.acceptedAt),
+            isNull(invitations.revokedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Invitation not found');
+      }
+
+      const rawToken = generateOpaqueToken(24);
+      const tokenHash = sha256Hex(rawToken);
+      const expiresAt = new Date(Date.now() + 7 * 86_400_000);
+      const acceptUrl = `${env.WEB_ORIGIN.replace(/\/+$/, '')}/invitations/accept?token=${rawToken}`;
+      const [orgRow] = await db
+        .select({ name: organisations.name })
+        .from(organisations)
+        .where(eq(organisations.id, orgId))
+        .limit(1);
+
+      const updated = await db.transaction(async (tx) => {
+        const [inv] = await tx
+          .update(invitations)
+          .set({ tokenHash, expiresAt })
+          .where(eq(invitations.id, existing.id))
+          .returning({
+            id: invitations.id,
+            organisationId: invitations.organisationId,
+            branchId: invitations.branchId,
+            email: invitations.email,
+            role: invitations.role,
+            expiresAt: invitations.expiresAt,
+            createdAt: invitations.createdAt,
+          });
+
+        await tx.insert(outboxEvents).values({
+          organisationId: orgId,
+          eventType: 'membership.invited',
+          aggregateType: 'invitation',
+          aggregateId: inv!.id,
+          payloadJson: {
+            invitationId: inv!.id,
+            email: inv!.email,
+            role: inv!.role,
+            branchId: inv!.branchId ?? null,
+            organisationName: orgRow?.name ?? 'QueueOS',
+            acceptUrl,
+            ...(env.NODE_ENV !== 'production' ? { invitationToken: rawToken } : {}),
+            publishSse: false,
+          },
+        });
+
+        return inv!;
+      });
+
+      return reply.status(200).send({
+        invitation: {
+          ...updated,
+          expiresAt: updated.expiresAt.toISOString(),
+          createdAt: updated.createdAt.toISOString(),
+        },
+        ...(env.NODE_ENV !== 'production' ? { invitationToken: rawToken, acceptUrl } : {}),
+      });
+    },
+  );
 
   app.delete(
     '/api/v1/invitations/:invitationId',

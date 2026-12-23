@@ -331,8 +331,39 @@ export async function countTokensAhead(
     priority: number;
     createdAt: Date;
     tokenId: string;
+    orderingMode?: OrderingMode;
+    now?: Date;
   },
 ): Promise<number> {
+  const now = params.now ?? new Date();
+  if (params.orderingMode === 'weighted_priority') {
+    const waitSec = Math.max(0, Math.floor((now.getTime() - params.createdAt.getTime()) / 1000));
+    const selfEffective = params.priority + Math.min(25, Math.floor(waitSec / 600) * 5);
+    const effectiveExpr = sql<number>`(${tokens.priority} + LEAST(25, FLOOR(GREATEST(0, EXTRACT(EPOCH FROM (${now.toISOString()}::timestamptz - ${tokens.createdAt}))) / 600) * 5))`;
+    const [row] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(tokens)
+      .where(
+        and(
+          eq(tokens.queueSessionId, params.queueSessionId),
+          eq(tokens.status, 'waiting'),
+          or(
+            sql`${effectiveExpr} > ${selfEffective}`,
+            and(
+              sql`${effectiveExpr} = ${selfEffective}`,
+              sql`${tokens.createdAt} < ${params.createdAt}`,
+            ),
+            and(
+              sql`${effectiveExpr} = ${selfEffective}`,
+              eq(tokens.createdAt, params.createdAt),
+              sql`${tokens.id} < ${params.tokenId}`,
+            ),
+          ),
+        ),
+      );
+    return row?.count ?? 0;
+  }
+
   const [row] = await tx
     .select({ count: sql<number>`count(*)::int` })
     .from(tokens)
@@ -391,6 +422,31 @@ async function resolveOrCreateCustomer(
         .where(eq(customers.id, existing.id));
       return existing.id;
     }
+  } else if (contact) {
+    const [existingVisitor] = await tx
+      .select({ id: customers.id })
+      .from(customers)
+      .where(
+        and(
+          eq(customers.organisationId, params.organisationId),
+          isNull(customers.userId),
+          eq(customers.phoneOrEmail, contact),
+          isNull(customers.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (existingVisitor) {
+      await tx
+        .update(customers)
+        .set({
+          name: params.name,
+          ...(params.accessibilityFlags ? { accessibilityFlagsJson: params.accessibilityFlags } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(customers.id, existingVisitor.id));
+      return existingVisitor.id;
+    }
   }
 
   const [created] = await tx
@@ -407,7 +463,7 @@ async function resolveOrCreateCustomer(
   return created!.id;
 }
 
-async function validateAndResolveBookableSlot(
+export async function validateAndResolveBookableSlot(
   tx: DbTx | Database,
   params: {
     branchId: string;
@@ -615,6 +671,7 @@ export async function bookAppointmentTx(
     rawBody: unknown;
     organisationScopeId: string | null;
     actorUserId: string | null;
+    customerUserId?: string | null;
     branchId: string;
     serviceId: string;
     slotStartUtc: string;
@@ -722,9 +779,11 @@ export async function bookAppointmentTx(
         .set({ bookedCount: bucket.bookedCount + 1, updatedAt: now })
         .where(eq(slotBuckets.id, bucket.id));
 
+      const resolvedCustomerUserId =
+        params.customerUserId !== undefined ? params.customerUserId : params.actorUserId;
       const customerId = await resolveOrCreateCustomer(tx, {
         organisationId: branch.organisationId,
-        userId: params.actorUserId,
+        userId: resolvedCustomerUserId,
         name: params.customer.name,
         phoneOrEmail: params.customer.phoneOrEmail,
         accessibilityFlags: params.customer.accessibilityFlags,
@@ -778,7 +837,7 @@ export async function bookAppointmentTx(
           branchName: branch.name,
           serviceName: service.name,
           customerId,
-          userId: params.actorUserId,
+          userId: resolvedCustomerUserId,
           slotStartUtc: slot.slotStart.toISOString(),
           slotStartLocal: slot.slotStartLocal,
           confirmationCode,
@@ -1324,6 +1383,7 @@ export async function createWalkInTx(
     organisationScopeId: string | null;
     actorRole: ActorRole;
     actorUserId: string | null;
+    customerUserId?: string | null;
     branchId: string;
     serviceId: string;
     customer: {
@@ -1423,9 +1483,13 @@ export async function createWalkInTx(
         throw new AppError(409, ERROR_CODES.QUEUE_FULL, 'Queue is at maximum waiting capacity');
       }
 
+      const resolvedCustomerUserId =
+        params.customerUserId !== undefined
+          ? params.customerUserId
+          : (params.actorRole === 'customer' ? params.actorUserId : null);
       const customerId = await resolveOrCreateCustomer(tx, {
         organisationId: branch.organisationId,
-        userId: params.actorUserId,
+        userId: resolvedCustomerUserId,
         name: params.customer.name,
         phoneOrEmail: params.customer.phoneOrEmail,
         accessibilityFlags: params.customer.accessibilityFlags,
@@ -1498,6 +1562,8 @@ export async function createWalkInTx(
         priority: token.priority,
         createdAt: token.createdAt,
         tokenId: token.id,
+        orderingMode: policy.orderingMode,
+        now,
       });
       const activeCounters = await countActiveCountersForService(tx, branch.id, service.id);
       const estimate = computeEstimatedWait({
@@ -1546,7 +1612,7 @@ export async function createWalkInTx(
           branchName: branch.name,
           serviceName: service.name,
           customerId,
-          userId: params.actorUserId,
+          userId: resolvedCustomerUserId,
           publishSse: false,
         },
       });
@@ -1851,11 +1917,18 @@ export async function checkInAppointmentTx(
       priority: token.priority,
       createdAt: token.createdAt,
       tokenId: token.id,
+      orderingMode: policy.orderingMode,
+      now,
     });
     const waitingCount = await countWaitingInSession(tx, session.id);
     const activeCounters = await countActiveCountersForService(tx, branch.id, service.id);
     const estimate = computeEstimatedWait({
       eligibleAhead: positionAhead,
+      avgDurationMinutes: service.averageDurationMinutes,
+      activeCounters,
+    });
+    const queueEst = computeEstimatedWait({
+      eligibleAhead: waitingCount,
       avgDurationMinutes: service.averageDurationMinutes,
       activeCounters,
     });
@@ -1872,7 +1945,7 @@ export async function checkInAppointmentTx(
           status: 'waiting',
           waitingCount,
           activeCounters,
-          estimatedWaitMinutes: estimate.estimatedWaitMinutes,
+          estimatedWaitMinutes: queueEst.estimatedWaitMinutes,
           isEstimate: true,
           occurredAt: now.toISOString(),
         },
@@ -2242,6 +2315,9 @@ export async function transitionTokenTx(
 ): Promise<{
   token: Record<string, unknown>;
   emittedEvents: EmittedSseEvent[];
+  organisationId: string;
+  branchId: string;
+  businessDate: string;
 }> {
   const now = params.now ?? new Date();
 
@@ -2521,6 +2597,9 @@ export async function transitionTokenTx(
         requeueCount: updatedToken!.requeueCount,
       },
       emittedEvents: [sseEv],
+      organisationId: tok.organisationId,
+      branchId: tok.branchId,
+      businessDate: session.businessDate,
     };
   });
 }
@@ -2601,12 +2680,30 @@ export async function transferTokenTx(
             and(
               eq(counters.id, params.targetCounterId),
               eq(counters.branchId, peek.branchId),
+              eq(counters.active, true),
               isNull(counters.deletedAt),
             ),
           )
           .limit(1);
         if (!targetCounter) {
           throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Target counter not found');
+        }
+        const [compat] = await tx
+          .select({ counterId: counterServices.counterId })
+          .from(counterServices)
+          .where(
+            and(
+              eq(counterServices.counterId, targetCounter.id),
+              eq(counterServices.serviceId, targetService.id),
+            ),
+          )
+          .limit(1);
+        if (!compat) {
+          throw new AppError(
+            409,
+            ERROR_CODES.NO_SERVICES_ASSIGNED,
+            'Target counter is not assigned to the target service',
+          );
         }
       }
 

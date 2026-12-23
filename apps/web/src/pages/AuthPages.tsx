@@ -55,6 +55,8 @@ const DEV_DEMO_ACCOUNTS: readonly DemoAccount[] = [
 export function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const redirectParam = searchParams.get('redirect');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -67,10 +69,10 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const authRes = await login(targetEmail, targetPassword);
-      const nextRoute = resolveHomeRouteForMemberships(
-        authRes.memberships,
-        authRes.user.isPlatformAdmin,
-      );
+      const nextRoute =
+        redirectParam && redirectParam.startsWith('/')
+          ? redirectParam
+          : resolveHomeRouteForMemberships(authRes.memberships, authRes.user.isPlatformAdmin);
       navigate(nextRoute, { replace: true });
     } catch (err) {
       setError(err);
@@ -372,7 +374,8 @@ export function RegisterPage() {
 
 export function AcceptInvitationPage() {
   const [searchParams] = useSearchParams();
-  const { user } = useAuth();
+  const { user, refreshSession } = useAuth();
+  const navigate = useNavigate();
 
   const [token, setToken] = useState(() => searchParams.get('token') ?? '');
   const [fullName, setFullName] = useState('');
@@ -390,6 +393,7 @@ export function AcceptInvitationPage() {
         token: token.trim(),
         ...(user ? {} : { fullName: fullName.trim() || undefined, password: password || undefined }),
       });
+      await refreshSession();
       setAccepted(true);
     } catch (err) {
       setError(err);
@@ -413,17 +417,30 @@ export function AcceptInvitationPage() {
         {accepted ? (
           <div className="mt-6 space-y-4">
             <div className="rounded-xl border border-[#059669]/40 bg-[#ECFDF5] p-4 text-sm font-semibold text-[#064E3B]">
-              Invitation accepted. You can now sign in with your workspace role.
+              Invitation accepted. Your workspace access is active.
             </div>
-            <Link
-              to="/login"
+            <button
+              type="button"
+              onClick={() => navigate(user ? '/' : `/login?redirect=${encodeURIComponent('/invitations/accept')}`)}
               className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black"
             >
-              Continue to Sign In
-            </Link>
+              {user ? 'Go to Workspace' : 'Continue to Sign In'}
+            </button>
           </div>
         ) : (
           <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
+            {!user && (
+              <div className="rounded-lg border border-[#E0F0F8] bg-[#EFF7FB] p-3 text-xs text-[#475569]">
+                Already have an account?{' '}
+                <Link
+                  to={`/login?redirect=${encodeURIComponent(`/invitations/accept?token=${token}`)}`}
+                  className="font-semibold text-[#0369A1] underline"
+                >
+                  Sign in with your existing account
+                </Link>{' '}
+                to accept this invitation without creating a duplicate password.
+              </div>
+            )}
             <div>
               <label htmlFor="inv-token" className="block text-sm font-semibold text-[#0F172A]">
                 Invitation Token

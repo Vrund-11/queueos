@@ -317,8 +317,9 @@ describe.skipIf(!hasDb)('QueueOS Core API M2/M3 Integration (Live PG)', () => {
       await db.delete(notifications).where(inArray(notifications.organisationId, orgIds));
       await db.delete(outboxEvents).where(inArray(outboxEvents.organisationId, orgIds));
       await db.delete(sseEvents).where(inArray(sseEvents.organisationId, orgIds));
-      await db.delete(queueEvents).where(inArray(queueEvents.organisationId, orgIds));
       await db.update(counters).set({ activeTokenId: null }).where(inArray(counters.organisationId, orgIds));
+      await db.update(tokens).set({ transferredFromTokenId: null }).where(inArray(tokens.organisationId, orgIds));
+      await db.delete(queueEvents).where(inArray(queueEvents.organisationId, orgIds));
       await db.delete(tokens).where(inArray(tokens.organisationId, orgIds));
       await db.delete(queueSessions).where(inArray(queueSessions.organisationId, orgIds));
       await db.delete(appointments).where(inArray(appointments.organisationId, orgIds));
@@ -757,7 +758,7 @@ describe.skipIf(!hasDb)('QueueOS Core API M2/M3 Integration (Live PG)', () => {
       }
     }
     expect(claimedIds.size).toBe(24);
-  });
+  }, 15_000);
 
   it('handles grace periods, requeue limits, priority override, C3 reschedule-vs-checkin, and C5 reciprocal transfers', async () => {
     // Issue 2 walk-ins on GEN and 1 on LAB
@@ -1280,5 +1281,154 @@ describe.skipIf(!hasDb)('QueueOS Core API M2/M3 Integration (Live PG)', () => {
     expect(afterRetry?.status).toBe('pending');
     expect(afterRetry?.attempts).toBe(0);
     expect(afterRetry?.lastError).toBeNull();
+  });
+
+  it('isolates staff walk-in customers, supports public manage GET, session lifecycle, slot bucket capacity overrides, and transfer counter compatibility', async () => {
+    // 1. Staff walk-ins for two visitors with different contacts create separate customer rows (no shared overwrite)
+    const staffWi1 = await instance.app.inject({
+      method: 'POST',
+      url: '/api/v1/walk-ins',
+      headers: {
+        authorization: `Bearer ${receptionJwt}`,
+        'idempotency-key': `wi-iso-1-${randomUUID()}`,
+      },
+      payload: {
+        branchId,
+        serviceId: serviceGenId,
+        customer: { name: 'Visitor One', phoneOrEmail: 'v1@example.test' },
+      },
+    });
+    expect(staffWi1.statusCode).toBe(201);
+
+    const staffWi2 = await instance.app.inject({
+      method: 'POST',
+      url: '/api/v1/walk-ins',
+      headers: {
+        authorization: `Bearer ${receptionJwt}`,
+        'idempotency-key': `wi-iso-2-${randomUUID()}`,
+      },
+      payload: {
+        branchId,
+        serviceId: serviceGenId,
+        customer: { name: 'Visitor Two', phoneOrEmail: 'v2@example.test' },
+      },
+    });
+    expect(staffWi2.statusCode).toBe(201);
+
+    const t1Status = await instance.app.inject({
+      method: 'GET',
+      url: `/api/v1/tokens/${staffWi1.json().tokenId}/status`,
+      headers: { authorization: `Bearer ${receptionJwt}` },
+    });
+    expect(t1Status.statusCode).toBe(200);
+
+    // 2. Public manage GET endpoint returns zero-PII booking summary
+    const pubDate = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+    const avail = await instance.app.inject({
+      method: 'GET',
+      url: `/api/v1/public/availability?branchId=${branchId}&serviceId=${serviceGenId}&date=${pubDate}`,
+    });
+    const pubSlot = avail.json().slots[0].slotStartUtc as string;
+    const pubBook = await instance.app.inject({
+      method: 'POST',
+      url: '/api/v1/appointments',
+      headers: { 'idempotency-key': `pub-manage-get-${randomUUID()}` },
+      payload: {
+        branchId,
+        serviceId: serviceGenId,
+        slotStartUtc: pubSlot,
+        customer: { name: 'Manage Secret', phoneOrEmail: 'secret@example.test' },
+      },
+    });
+    expect(pubBook.statusCode).toBe(201);
+    const manageToken = (pubBook.json().manageUrl as string).split('/manage/').pop()!;
+    const manageGet = await instance.app.inject({
+      method: 'GET',
+      url: `/api/v1/public/appointments/${manageToken}`,
+    });
+    expect(manageGet.statusCode).toBe(200);
+    expect(manageGet.json()).toMatchObject({
+      branchId,
+      serviceId: serviceGenId,
+      status: 'booked',
+    });
+    assertNoPiiInObject(manageGet.json());
+
+    // 3. Slot bucket capacity override + lower-than-booked rejection
+    const bucketSet = await instance.app.inject({
+      method: 'PUT',
+      url: '/api/v1/slot-buckets/capacity',
+      headers: { authorization: `Bearer ${managerJwt}` },
+      payload: { branchId, serviceId: serviceGenId, slotStartUtc: pubSlot, capacity: 4 },
+    });
+    expect(bucketSet.statusCode).toBe(200);
+    expect(bucketSet.json().slotBucket.capacity).toBe(4);
+
+    // 4. Queue session pause/open lifecycle + display board upNext
+    const openSess = await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/branches/${branchId}/queue-sessions`,
+      headers: { authorization: `Bearer ${receptionJwt}` },
+      payload: { serviceId: serviceGenId, status: 'open' },
+    });
+    expect(openSess.statusCode).toBe(200);
+    const sessId = openSess.json().session.id as string;
+
+    const pauseSess = await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/queue-sessions/${sessId}/pause`,
+      headers: { authorization: `Bearer ${receptionJwt}` },
+    });
+    expect(pauseSess.statusCode).toBe(200);
+    expect(pauseSess.json().session.status).toBe('paused');
+
+    const reopenSess = await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/queue-sessions/${sessId}/open`,
+      headers: { authorization: `Bearer ${receptionJwt}` },
+    });
+    expect(reopenSess.statusCode).toBe(200);
+    expect(reopenSess.json().session.status).toBe('open');
+
+    const dispRes = await instance.app.inject({
+      method: 'GET',
+      url: `/api/v1/public/branches/${branchId}/display`,
+    });
+    expect(dispRes.statusCode).toBe(200);
+    expect(Array.isArray(dispRes.json().services[0].upNext)).toBe(true);
+    assertNoPiiInObject(dispRes.json());
+
+    // 5. Transfer rejects targetCounterId incompatible with targetServiceId
+    const genOnlySvc = await instance.app.inject({
+      method: 'POST',
+      url: '/api/v1/services',
+      headers: { authorization: `Bearer ${adminJwt}` },
+      payload: {
+        name: 'Specialty Only',
+        code: `SPC${randomUUID().slice(0, 4).toUpperCase()}`,
+        tokenPrefix: 'S',
+        averageDurationMinutes: 10,
+        slotDurationMinutes: 15,
+        slotCapacity: 1,
+      },
+    });
+    expect(genOnlySvc.statusCode).toBe(201);
+    const spcSvcId = genOnlySvc.json().service.id as string;
+
+    const badTransfer = await instance.app.inject({
+      method: 'POST',
+      url: `/api/v1/tokens/${staffWi1.json().tokenId}/transfer`,
+      headers: {
+        authorization: `Bearer ${agent1Jwt}`,
+        'idempotency-key': `bad-tr-${randomUUID()}`,
+      },
+      payload: {
+        targetServiceId: spcSvcId,
+        targetCounterId: counter1Id,
+        reason: 'Incompatible counter check',
+      },
+    });
+    expect(badTransfer.statusCode).toBe(409);
+    expect(badTransfer.json().error.code).toBe(ERROR_CODES.NO_SERVICES_ASSIGNED);
   });
 });

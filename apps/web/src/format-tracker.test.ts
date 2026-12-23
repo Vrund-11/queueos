@@ -121,7 +121,7 @@ describe('tracker & SSE helpers', () => {
     expect(key.startsWith('bk-')).toBe(true);
     expect(key.length).toBeGreaterThanOrEqual(16);
 
-    expect(resolveHomeRouteForMemberships([], true)).toBe('/admin/notifications');
+    expect(resolveHomeRouteForMemberships([], true)).toBe('/platform/organisations');
     expect(
       resolveHomeRouteForMemberships(
         [

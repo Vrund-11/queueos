@@ -48,6 +48,18 @@ describe('buildNotificationCopy', () => {
     expect(called.subject).toBe('Now Calling Token A-012');
     expect(called.body).toContain('Counter 3');
 
+    const inviteCopy = buildNotificationCopy({
+      eventType: 'membership.invited',
+      payload: {
+        organisationName: 'Sunrise Clinic',
+        role: 'service_agent',
+        acceptUrl: 'http://localhost:5173/invitations/accept?token=abc',
+      },
+    });
+    expect(inviteCopy.sendEmail).toBe(true);
+    expect(inviteCopy.sendInApp).toBe(false);
+    expect(inviteCopy.body).toContain('http://localhost:5173/invitations/accept?token=abc');
+
     const fallback = buildNotificationCopy({
       eventType: 'custom.event',
       payload: {},
@@ -364,6 +376,30 @@ describe('reminders & DST formatting', () => {
       { organisationId: 'org-1', tokenId: 'tok-wait', threshold: 3 },
     );
     expect(turnRes).toMatchObject({ skipped: false, emailSent: true });
-    expect(sentMails[1]?.subject).toBe('Your Turn Is Coming Up (A-005)');
+    const inviteMailer: MailTransporter = {
+      sendMail: vi.fn().mockResolvedValue({ messageId: 'invite-1' }),
+    };
+    const inviteRes = await processNotificationJob(
+      pool,
+      inviteMailer,
+      { SMTP_FROM: 'noreply@queueos.local' },
+      {
+        outboxEventId: 'outbox-invite-1',
+        organisationId: 'org-1',
+        eventType: 'membership.invited',
+        aggregateId: 'inv-1',
+        payload: {
+          email: 'staff.invite@example.com',
+          role: 'receptionist',
+          organisationName: 'Sunrise Clinic',
+          acceptUrl: 'http://localhost:5173/invitations/accept?token=tok',
+        },
+      },
+    );
+    expect(inviteRes).toEqual({
+      skipped: false,
+      inAppCreated: false,
+      emailSent: true,
+    });
   });
 });

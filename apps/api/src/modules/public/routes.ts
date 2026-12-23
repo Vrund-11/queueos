@@ -10,7 +10,7 @@ import {
   type DstAmbiguousPolicy,
   type TokenStatus,
 } from '@queueos/contracts';
-import { and, asc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { CoreModulesContext } from '../../app.js';
@@ -355,10 +355,10 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
       )
       .orderBy(asc(services.name));
 
-    const waitingRows = await db
+    const waitingTokens = await db
       .select({
         serviceId: tokens.serviceId,
-        count: sql<number>`count(*)::int`,
+        displayCode: tokens.displayCode,
       })
       .from(tokens)
       .innerJoin(queueSessions, eq(tokens.queueSessionId, queueSessions.id))
@@ -369,9 +369,18 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
           eq(tokens.status, 'waiting'),
         ),
       )
-      .groupBy(tokens.serviceId);
+      .orderBy(desc(tokens.priority), asc(tokens.createdAt), asc(tokens.id));
 
-    const waitingByService = new Map(waitingRows.map((r) => [r.serviceId, r.count]));
+    const waitingByService = new Map<string, number>();
+    const upNextByService = new Map<string, string[]>();
+    for (const row of waitingTokens) {
+      waitingByService.set(row.serviceId, (waitingByService.get(row.serviceId) ?? 0) + 1);
+      const list = upNextByService.get(row.serviceId) ?? [];
+      if (list.length < 5) {
+        list.push(row.displayCode);
+        upNextByService.set(row.serviceId, list);
+      }
+    }
 
     const openCounterRows = await db
       .select({
@@ -407,6 +416,7 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
         activeCounters,
         estimatedWaitMinutes: est.estimatedWaitMinutes,
         isEstimate: true as const,
+        upNext: upNextByService.get(s.id) ?? [],
       };
     });
 
@@ -482,6 +492,8 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
       }
 
       const status = row.status as TokenStatus;
+      const policy =
+        status === 'waiting' ? await resolveQueuePolicy(db, row.branchId, row.serviceId) : null;
       const positionAhead =
         status === 'waiting'
           ? await countTokensAhead(db, {
@@ -489,6 +501,7 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
               priority: row.priority,
               createdAt: row.createdAt,
               tokenId: row.id,
+              orderingMode: policy?.orderingMode,
             })
           : 0;
 
@@ -558,6 +571,54 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: CoreModulesConte
 
       await publishSseEvents(redis, emittedEvents);
       return sendIdempotentReply(reply, result);
+    },
+  );
+
+  app.get(
+    '/api/v1/public/appointments/:manageToken',
+    { config: { rateLimit: { max: 60, timeWindow: 60_000 } } },
+    async (request, reply) => {
+      const { manageToken } = manageTokenParamSchema.parse(request.params);
+      if (manageToken.length < 20) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
+      }
+
+      const manageTokenHash = hashPublicToken(manageToken, env.PUBLIC_TOKEN_HMAC_SECRET);
+      const [row] = await db
+        .select({
+          branchId: appointments.branchId,
+          branchName: branches.name,
+          branchTimezone: branches.timezone,
+          serviceId: appointments.serviceId,
+          serviceName: services.name,
+          slotStart: appointments.slotStart,
+          slotEnd: appointments.slotEnd,
+          slotUtcOffset: appointments.slotUtcOffset,
+          businessDate: appointments.businessDate,
+          status: appointments.status,
+        })
+        .from(appointments)
+        .innerJoin(branches, eq(appointments.branchId, branches.id))
+        .innerJoin(services, eq(appointments.serviceId, services.id))
+        .where(eq(appointments.publicManageTokenHash, manageTokenHash))
+        .limit(1);
+
+      if (!row) {
+        throw new AppError(404, ERROR_CODES.NOT_FOUND, 'Appointment not found');
+      }
+
+      return reply.status(200).send({
+        branchId: row.branchId,
+        branchName: row.branchName,
+        branchTimezone: row.branchTimezone,
+        serviceId: row.serviceId,
+        serviceName: row.serviceName,
+        slotStartUtc: row.slotStart.toISOString(),
+        slotEndUtc: row.slotEnd.toISOString(),
+        slotUtcOffset: row.slotUtcOffset,
+        businessDate: row.businessDate,
+        status: row.status,
+      });
     },
   );
 

@@ -48,10 +48,24 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
       const idempotencyKey = extractIdempotencyKey(request, true)!;
       const body = createAppointmentSchema.parse(request.body);
 
-      const orgScope =
-        auth && !auth.isPlatformAdmin && auth.memberships.length > 0
-          ? auth.activeTenantOrgId
-          : null;
+      const [branch] = await db
+        .select({ id: branches.id, organisationId: branches.organisationId })
+        .from(branches)
+        .where(and(eq(branches.id, body.branchId), isNull(branches.deletedAt)))
+        .limit(1);
+
+      const isStaffForBranch = Boolean(
+        auth &&
+          branch &&
+          (auth.isPlatformAdmin ||
+            auth.memberships.some(
+              (m) =>
+                m.organisationId === branch.organisationId &&
+                m.status === 'active' &&
+                m.role !== 'customer' &&
+                (m.branchId === null || m.branchId === branch.id),
+            )),
+      );
 
       const result = await bookAppointmentTx(db, {
         scopeKey: deriveIdempotencyScopeKey(request, env.PUBLIC_TOKEN_HMAC_SECRET),
@@ -59,8 +73,9 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
         path: request.routeOptions.url ?? '/api/v1/appointments',
         idempotencyKey,
         rawBody: body,
-        organisationScopeId: orgScope,
+        organisationScopeId: null,
         actorUserId: auth?.userId ?? null,
+        customerUserId: isStaffForBranch ? null : (auth?.userId ?? null),
         branchId: body.branchId,
         serviceId: body.serviceId,
         slotStartUtc: body.slotStartUtc,
@@ -81,7 +96,7 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
       const { cursor, limit } = paginationQuerySchema.parse(request.query);
 
       const customerConds = [eq(customers.userId, auth.userId), isNull(customers.deletedAt)];
-      if (!auth.isPlatformAdmin && auth.activeTenantOrgId) {
+      if (request.headers['x-tenant-org-id'] && auth.activeTenantOrgId) {
         customerConds.push(eq(customers.organisationId, auth.activeTenantOrgId));
       }
 
@@ -120,6 +135,7 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
           organisationId: appointments.organisationId,
           branchId: appointments.branchId,
           branchName: branches.name,
+          branchTimezone: branches.timezone,
           serviceId: appointments.serviceId,
           serviceName: services.name,
           slotStart: appointments.slotStart,
@@ -159,6 +175,7 @@ export function registerAppointmentRoutes(app: FastifyInstance, ctx: CoreModules
           id: r.id,
           branchId: r.branchId,
           branchName: r.branchName,
+          branchTimezone: r.branchTimezone,
           serviceId: r.serviceId,
           serviceName: r.serviceName,
           slotStartUtc: r.slotStart.toISOString(),

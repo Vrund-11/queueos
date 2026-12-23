@@ -18,7 +18,10 @@ interface AuthContextValue {
   activeRole: Role | null;
   accessToken: string | null;
   isBootstrapping: boolean;
+  platformInspectedOrgId: string | null;
+  setPlatformInspectedOrgId: (orgId: string | null) => void;
   setActiveMembershipId: (id: string) => void;
+  refreshSession: () => Promise<string | null>;
   login: (email: string, password: string) => Promise<AuthResponse>;
   register: (input: {
     email: string;
@@ -35,6 +38,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [memberships, setMemberships] = useState<MembershipSummary[]>([]);
   const [activeMembershipId, setActiveMembershipId] = useState<string | null>(null);
+  const [platformInspectedOrgId, setPlatformInspectedOrgId] = useState<string | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
 
@@ -52,8 +56,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         prev && res.memberships.some((m) => m.id === prev && m.status === 'active')
           ? prev
           : (res.memberships.find((m) => m.status === 'active')?.id ?? null);
-      const activeM = res.memberships.find((m) => m.id === nextId);
-      activeOrgIdRef.current = activeM?.organisationId ?? null;
+      if (!res.user.isPlatformAdmin) {
+        const activeM = res.memberships.find((m) => m.id === nextId);
+        activeOrgIdRef.current = activeM?.organisationId ?? null;
+      }
       return nextId;
     });
   }, []);
@@ -65,6 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setMemberships([]);
     setActiveMembershipId(null);
+    setPlatformInspectedOrgId(null);
   }, []);
 
   const refreshSession = useCallback(async (): Promise<string | null> => {
@@ -155,8 +162,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [memberships, activeMembershipId]);
 
   useEffect(() => {
-    activeOrgIdRef.current = activeMembership?.organisationId ?? null;
-  }, [activeMembership?.organisationId]);
+    activeOrgIdRef.current = user?.isPlatformAdmin
+      ? platformInspectedOrgId
+      : (activeMembership?.organisationId ?? null);
+  }, [user?.isPlatformAdmin, platformInspectedOrgId, activeMembership?.organisationId]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -166,7 +175,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       activeRole: activeMembership?.role ?? null,
       accessToken,
       isBootstrapping,
+      platformInspectedOrgId,
+      setPlatformInspectedOrgId,
       setActiveMembershipId,
+      refreshSession,
       login,
       register,
       logout,
@@ -177,6 +189,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       activeMembership,
       accessToken,
       isBootstrapping,
+      platformInspectedOrgId,
+      refreshSession,
       login,
       register,
       logout,

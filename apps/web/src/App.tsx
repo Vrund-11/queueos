@@ -81,12 +81,15 @@ export function App() {
           {/* Customer Portal & Public Appointment Self-Service */}
           <Route path="/manage/:manageToken" element={<ManageAppointmentPage />} />
           <Route path="/me/appointments" element={<CustomerPortalPage tab="appointments" />} />
+          <Route path="/me/tokens" element={<CustomerPortalPage tab="tokens" />} />
           <Route path="/me/notifications" element={<NotificationsPage />} />
           <Route path="/notifications" element={<NotificationsPage />} />
 
           {/* Reception Desk */}
           <Route path="/reception" element={<ReceptionPage />} />
           <Route path="/reception/:branchId" element={<ReceptionPage />} />
+          <Route path="/reception/:branchId/walk-in" element={<ReceptionPage />} />
+          <Route path="/reception/:branchId/check-in" element={<ReceptionPage />} />
 
           {/* Agent Counter Console */}
           <Route path="/desk" element={<CounterConsolePage />} />
@@ -98,6 +101,7 @@ export function App() {
           {/* Analytics */}
           <Route path="/analytics" element={<AnalyticsPage />} />
           <Route path="/org/analytics" element={<AnalyticsPage />} />
+          <Route path="/manage/:branchId/analytics" element={<AnalyticsPage />} />
 
           {/* Manager / Organisation / Platform Admin */}
           <Route path="/admin" element={<AdminConsolePage initialTab="branches" />} />
@@ -108,11 +112,15 @@ export function App() {
           <Route path="/admin/policies" element={<AdminConsolePage initialTab="policies" />} />
           <Route path="/admin/members" element={<AdminConsolePage initialTab="members" />} />
           <Route path="/admin/notifications" element={<NotificationsPage />} />
+          <Route path="/manage/:branchId/counters" element={<AdminConsolePage initialTab="counters" />} />
+          <Route path="/manage/:branchId/schedule" element={<AdminConsolePage initialTab="schedule" />} />
+          <Route path="/manage/:branchId/policies" element={<AdminConsolePage initialTab="policies" />} />
           <Route path="/org/branches" element={<AdminConsolePage initialTab="branches" />} />
           <Route path="/org/services" element={<AdminConsolePage initialTab="services" />} />
           <Route path="/org/members" element={<AdminConsolePage initialTab="members" />} />
           <Route path="/platform/organisations" element={<AdminConsolePage initialTab="platform" />} />
           <Route path="/platform/dlq" element={<AdminConsolePage initialTab="platform" />} />
+          <Route path="/platform/health" element={<AdminConsolePage initialTab="platform" />} />
 
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
