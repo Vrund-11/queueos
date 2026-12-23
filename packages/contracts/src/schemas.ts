@@ -15,12 +15,22 @@ import {
   TOKEN_STATUS_ENUM,
 } from './enums.js';
 
-const SUPPORTED_TIMEZONES = new Set(Intl.supportedValuesOf('timeZone'));
+function isValidIanaTimezone(tz: string): boolean {
+  if (!tz || (tz !== 'UTC' && !tz.includes('/'))) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const ianaTimezoneSchema = z
   .string()
   .min(1)
-  .refine((tz) => tz === 'UTC' || SUPPORTED_TIMEZONES.has(tz), {
+  .refine((tz) => isValidIanaTimezone(tz), {
     message: 'Invalid IANA timezone',
   });
 
