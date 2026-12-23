@@ -57,7 +57,8 @@ test.describe('QueueOS Live Full-Stack E2E Workflow', () => {
     expect(trackerText).not.toContain(`ravi.${uniq}`);
 
     await page.goto(`${baseURL}/display`, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText('North Clinic').first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('QueueOS Display')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('General Intake').first()).toBeVisible({ timeout: 10_000 });
 
     // 3. Staff sign-in -> Reception check -> Counter desk Call Next / Start Serving / Complete -> Analytics
     await page.goto(`${baseURL}/login`, { waitUntil: 'domcontentloaded' });
@@ -78,24 +79,24 @@ test.describe('QueueOS Live Full-Stack E2E Workflow', () => {
     expect(mobileOverflow).toBeLessThanOrEqual(4);
 
     await page.setViewportSize({ width: 1280, height: 800 });
-    const openBtn = page.getByRole('button', { name: 'Open' });
+    const openBtn = page.getByRole('button', { name: 'Open', exact: true });
     if (await openBtn.isEnabled()) {
       await openBtn.click();
     }
-    const callNextBtn = page.getByRole('button', { name: 'Call Next' });
+    const callNextBtn = page.getByRole('button', { name: 'Call Next', exact: true });
     await expect(callNextBtn).toBeEnabled({ timeout: 10_000 });
     await callNextBtn.click();
 
-    const startBtn = page.getByRole('button', { name: 'Start Serving' });
+    const startBtn = page.getByRole('button', { name: 'Start Serving', exact: true });
     await expect(startBtn).toBeVisible({ timeout: 10_000 });
     await startBtn.click();
 
-    const completeBtn = page.getByRole('button', { name: 'Complete' });
+    const completeBtn = page.getByRole('button', { name: 'Complete', exact: true });
     await expect(completeBtn).toBeVisible({ timeout: 10_000 });
     await completeBtn.click();
 
     await page.goto(`${baseURL}/analytics`, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText(/Branch & Queue Analytics/i)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('heading', { name: /Branch & Queue Analytics/i })).toBeVisible({ timeout: 10_000 });
 
     expect(errors).toEqual([]);
     await ctx.close();
