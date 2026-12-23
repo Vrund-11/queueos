@@ -14,19 +14,21 @@ export const options = {
 
 export function setup() {
   const branchesRes = http.get(`${BASE_URL}/api/v1/public/branches`);
-  const branches = branchesRes.json();
-  const branch = Array.isArray(branches) ? branches[0] : branches?.branches?.[0];
+  const bJson = branchesRes.json();
+  const branches = Array.isArray(bJson) ? bJson : bJson?.data || bJson?.branches || [];
+  const branch = branches.find((b) => b.slug === 'north-clinic') || branches[0];
   check(branchesRes, { 'branches loaded': () => Boolean(branch?.id) });
   if (!branch?.id) return {};
 
   const servicesRes = http.get(`${BASE_URL}/api/v1/public/branches/${branch.id}/services`);
-  const services = servicesRes.json();
-  const service = Array.isArray(services) ? services[0] : services?.services?.[0];
+  const sJson = servicesRes.json();
+  const services = Array.isArray(sJson) ? sJson : sJson?.data || sJson?.services || [];
+  const service = services.find((s) => s.slotCapacity === 1) || services[0];
   check(servicesRes, { 'services loaded': () => Boolean(service?.id) });
   if (!service?.id) return {};
 
-  // Pick a weekday ~7 days ahead to locate an open bookable slot
-  const target = new Date(Date.now() + 7 * 86_400_000);
+  // Pick a weekday ~10 days ahead to locate an open bookable slot
+  const target = new Date(Date.now() + 10 * 86_400_000);
   while (target.getUTCDay() === 0 || target.getUTCDay() === 6) {
     target.setUTCDate(target.getUTCDate() + 1);
   }
