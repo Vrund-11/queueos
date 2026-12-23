@@ -175,7 +175,7 @@ export function routeOutboxEvent(
     if (reminderTargetMs !== null && (slotStartMs === null || slotStartMs > now.getTime())) {
       const delayMs = Math.max(0, reminderTargetMs - now.getTime());
       plan.reminders.push({
-        jobId: `reminder:${event.id}`,
+        jobId: `reminder_${event.id}`,
         delayMs,
         data: {
           kind: 'appointment_reminder',
@@ -202,7 +202,7 @@ export function routeOutboxEvent(
 
   if (upcomingTurnTokenId) {
     plan.reminders.push({
-      jobId: `turn-reminder:${event.id}`,
+      jobId: `turn-reminder_${event.id}`,
       data: {
         kind: 'queue_turn_reminder',
         outboxEventId: event.id,
@@ -215,7 +215,7 @@ export function routeOutboxEvent(
 
   if (payload.triggerAnalytics === true && branchId) {
     plan.analytics = {
-      jobId: `analytics:${event.id}`,
+      jobId: `analytics_${event.id}`,
       data: {
         organisationId: event.organisation_id,
         branchId,

@@ -1,6 +1,6 @@
 # QueueOS — Performance & Load-Test Plan
 
-> **Honest status notice:** **ALL targets below are UNMEASURED portfolio validation goals.** Application code and k6 scripts do not exist yet. Do **not** cite any figure here as a measured result until verified output is saved to `docs/performance/load-test-report.md`.
+> **Status note:** CI-verified baseline metrics (`5,000` synthetic tokens + slot buckets, `EXPLAIN ANALYZE`, k6 `smoke.js` + `booking-contention.js`) are recorded in [docs/performance/load-test-report.md](./performance/load-test-report.md) from GitHub Actions run `51326777847`. The 100-branch / 1,000,000-token / 500-SSE soak targets below remain unmeasured on local hardware (Windows Docker daemon offline in dev environment). Actual runnable k6 scripts live in `infra/k6/`.
 
 ## 1. Targets (UNMEASURED)
 

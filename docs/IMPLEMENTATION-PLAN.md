@@ -1,7 +1,16 @@
 # QueueOS — Implementation Plan
 
 **Source:** [queueos-prd-techspec.md](./queueos-prd-techspec.md) §18 · [ANTIGRAVITY-INSTRUCTIONS.md](../../ANTIGRAVITY-INSTRUCTIONS.md).
-**Status:** Not started — **0 of 6 milestones implemented**. Mark `[x]` only with verified command evidence.
+**Status:** Implemented & CI-verified (`M1–M6` complete in GitHub Actions run `51326777847`: `91/91` Vitest tests, `5/5` Playwright visual/WCAG/live E2E, `5,000` synthetic tokens/slot-buckets `EXPLAIN ANALYZE`, and k6 smoke + cap-1 booking contention). Local Windows Docker daemon was offline during M6 verification, so live PG16/Redis7/k6 checks rely on CI Linux containers; 1M-row / 500-SSE local hardware soak remains deferred (`e2e/` and `infra/k6/` hold actual suites).
+
+| Milestone | Scope | Status |
+|---|---|---|
+| M1 | Foundation, auth, org/branch setup, services, counters, RBAC | `[x]` Done (CI verified) |
+| M2 | Operating hours, holidays, DST-safe slots, `btree_gist` booking overlap guard | `[x]` Done (CI verified) |
+| M3 | Queue sessions, atomic walk-in tokens, zero-PII public tracker & check-in | `[x]` Done (CI verified) |
+| M4 | Counter dispatch (`call-next`), transfer, no-show & grace handling | `[x]` Done (CI verified) |
+| M5 | SSE stream + replay, BullMQ outbox/worker queues, Mailpit, analytics | `[x]` Done (CI verified) |
+| M6 | Playwright E2E/WCAG QA, 5k perf seed, EXPLAIN, k6 smoke & contention | `[x]` Done (5k CI verified; 1M/500-SSE local soak deferred) |
 
 ## Milestone 1 — Foundation, Auth, Organisations, Branches, Services & Counters
 **Depends on:** None.

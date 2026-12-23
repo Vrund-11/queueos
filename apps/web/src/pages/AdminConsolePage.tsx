@@ -552,7 +552,7 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
                       <div className="font-heading text-sm font-bold text-[#0F172A]">
                         {b.name} <span className="text-xs text-[#475569]">({b.slug})</span>
                       </div>
-                      <div className="mt-1 font-heading text-xs text-[#0284C7]">{b.timezone}</div>
+                      <div className="mt-1 font-heading text-xs text-[#0369A1]">{b.timezone}</div>
                       {b.address && <div className="mt-0.5 text-xs text-[#475569]">{b.address}</div>}
                     </div>
                     <span className="rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-xs font-semibold text-[#065F46]">
@@ -658,7 +658,7 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
                     <div>
                       <div className="font-heading text-sm font-bold text-[#0F172A]">
                         {svc.name}{' '}
-                        <span className="rounded bg-[#EFF7FB] px-1.5 py-0.5 text-xs text-[#0284C7]">
+                        <span className="rounded bg-[#EFF7FB] px-1.5 py-0.5 text-xs text-[#0369A1]">
                           {svc.code} · {svc.tokenPrefix}-###
                         </span>
                       </div>
@@ -817,7 +817,7 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
                         <div className="font-heading text-sm font-bold text-[#0F172A]">
                           {ctr.name} (#{ctr.counterNumber})
                         </div>
-                        <span className="font-heading text-xs uppercase text-[#0284C7]">
+                        <span className="font-heading text-xs uppercase text-[#0369A1]">
                           {ctr.status}
                         </span>
                       </div>
@@ -1394,7 +1394,7 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
                       <div className="font-semibold text-[#0F172A]">
                         {m.fullName ?? m.email ?? m.userId}
                       </div>
-                      <div className="font-heading text-[#0284C7]">
+                      <div className="font-heading text-[#0369A1]">
                         {m.role} · {m.status}
                       </div>
                     </div>
@@ -1424,7 +1424,7 @@ export default function AdminConsolePage({ initialTab = 'branches' }: { initialT
             {lastInviteLink && (
               <div className="mt-3 rounded-lg border border-[#0284C7]/40 bg-[#EFF7FB] p-3 text-xs">
                 <div className="font-semibold text-[#0F172A]">Dev Invitation Accept URL</div>
-                <code className="mt-1 block break-all font-heading text-[11px] text-[#0284C7]">
+                <code className="mt-1 block break-all font-heading text-[11px] text-[#0369A1]">
                   {lastInviteLink}
                 </code>
               </div>

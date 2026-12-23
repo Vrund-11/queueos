@@ -41,7 +41,7 @@ jobs:
       API_PORT: 4000
       API_HOST: 0.0.0.0
       APP_ORIGIN: http://localhost:5173
-      WEB_ORIGIN: http://localhost:5173
+      WEB_ORIGIN: http://127.0.0.1:5173
       DATABASE_URL: postgres://queueos:queueos_dev@127.0.0.1:5432/queueos
       REDIS_URL: redis://127.0.0.1:6379
       JWT_ACCESS_SECRET: dev-only-change-me-32-chars-minimum
@@ -88,3 +88,41 @@ jobs:
 
       - name: Run tests
         run: pnpm test
+
+      - name: Start Mailpit & install Chromium
+        run: |
+          docker run -d --rm --name queueos-ci-mailpit -p 1025:1025 -p 8025:8025 axllent/mailpit:latest
+          pnpm exec playwright install chromium
+
+      - name: Run Playwright visual, a11y, full-stack E2E, EXPLAIN & k6 load
+        env:
+          E2E_FULL: "1"
+          E2E_SKIP_WEBSERVER: "1"
+          E2E_BASE_URL: http://127.0.0.1:5173
+          LOG_LEVEL: info
+        run: |
+          node apps/api/dist/server.js > /tmp/api.log 2>&1 &
+          API_PID=$!
+          node apps/worker/dist/index.js > /tmp/worker.log 2>&1 &
+          WORKER_PID=$!
+          pnpm --filter @queueos/web preview --strictPort > /tmp/web.log 2>&1 &
+          WEB_PID=$!
+          trap "kill $API_PID $WORKER_PID $WEB_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4000/api/v1/ready | grep -q '"ok"' && curl -fsS http://127.0.0.1:5173 >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          pnpm test:e2e || (echo "=== API LOG ===" && cat /tmp/api.log && echo "=== WORKER LOG ===" && cat /tmp/worker.log && echo "=== WEB LOG ===" && cat /tmp/web.log && exit 1)
+          PERF_SEED_TOKENS=5000 pnpm db:seed:perf
+          pnpm db:explain
+          RATE_LIMIT_MAX=5000 API_PORT=4001 node apps/api/dist/server.js > /tmp/api-k6.log 2>&1 &
+          API_K6_PID=$!
+          trap "kill $API_PID $WORKER_PID $WEB_PID $API_K6_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:4001/api/v1/health >/dev/null; then break; fi
+            sleep 1
+          done
+          docker run --rm --network host -v "$PWD/infra/k6:/scripts" grafana/k6 run --env BASE_URL=http://127.0.0.1:4001 --env DURATION=10s /scripts/smoke.js
+          docker run --rm --network host -v "$PWD/infra/k6:/scripts" grafana/k6 run --env BASE_URL=http://127.0.0.1:4001 /scripts/booking-contention.js

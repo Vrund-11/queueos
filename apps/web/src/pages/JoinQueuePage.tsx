@@ -413,7 +413,7 @@ export default function JoinQueuePage() {
 
             <section className="rounded-xl border border-[#E0F0F8] bg-white p-5 shadow-xs sm:p-6">
               <div className="flex items-center gap-2">
-                <Clock className="h-5 w-5 text-[#0284C7]" aria-hidden="true" />
+                <Clock className="h-5 w-5 text-[#0369A1]" aria-hidden="true" />
                 <h2 className="font-heading text-base font-bold text-[#0F172A]">
                   Already Have a Tracking Token?
                 </h2>
@@ -539,7 +539,7 @@ export default function JoinQueuePage() {
             ) : (
               <section className="rounded-xl border border-[#E0F0F8] bg-white p-5 shadow-xs sm:p-6">
                 <div className="flex items-center gap-2">
-                  <CalendarCheck className="h-5 w-5 text-[#0284C7]" aria-hidden="true" />
+                  <CalendarCheck className="h-5 w-5 text-[#0369A1]" aria-hidden="true" />
                   <h2 className="font-heading text-base font-bold text-[#0F172A]">
                     2. Appointment Check-In
                   </h2>
@@ -587,7 +587,7 @@ export default function JoinQueuePage() {
                   {!user && (
                     <p className="rounded-lg border border-[#E0F0F8] bg-[#EFF7FB] p-3 text-xs text-[#475569]">
                       Signed-in customers can also self-check-in under{' '}
-                      <Link to="/me/appointments" className="font-semibold text-[#0284C7] underline">
+                      <Link to="/me/appointments" className="font-semibold text-[#0369A1] underline">
                         My Appointments
                       </Link>
                       .

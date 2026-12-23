@@ -98,7 +98,7 @@ export default function ManageAppointmentPage() {
             <CheckCircle2 className="h-5 w-5 text-[#059669]" aria-hidden="true" />
             <span>{resultMessage}</span>
           </div>
-          <Link to="/book" className="font-semibold text-[#0284C7] underline">
+          <Link to="/book" className="font-semibold text-[#0369A1] underline">
             Book another slot
           </Link>
         </div>
@@ -114,7 +114,7 @@ export default function ManageAppointmentPage() {
       <div className="grid gap-6 lg:grid-cols-12">
         <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-7">
           <div className="flex items-center gap-2">
-            <CalendarClock className="h-5 w-5 text-[#0284C7]" aria-hidden="true" />
+            <CalendarClock className="h-5 w-5 text-[#0369A1]" aria-hidden="true" />
             <h2 className="font-heading text-lg font-bold text-[#0F172A]">
               Reschedule to New Slot
             </h2>

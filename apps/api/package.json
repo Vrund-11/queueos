@@ -12,7 +12,9 @@
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
-    "db:seed": "tsx src/db/seed.ts"
+    "db:seed": "tsx src/db/seed.ts",
+    "db:seed:perf": "tsx src/db/seed-perf.ts",
+    "db:explain": "tsx src/db/explain.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

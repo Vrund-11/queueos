@@ -65,7 +65,7 @@ export default function LandingPage() {
               to="/display"
               className="hidden items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-[#475569] hover:bg-[#EFF7FB] hover:text-[#0F172A] sm:inline-flex"
             >
-              <MonitorPlay className="h-4 w-4 text-[#0284C7]" aria-hidden="true" />
+              <MonitorPlay className="h-4 w-4 text-[#0369A1]" aria-hidden="true" />
               <span>Display Board</span>
             </Link>
             <Link
@@ -142,7 +142,7 @@ export default function LandingPage() {
               <div className="rounded-2xl border border-[#E0F0F8] bg-white p-5 shadow-lg sm:p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E0F0F8] pb-3.5">
                   <div>
-                    <div className="font-heading text-xs font-semibold uppercase tracking-wider text-[#0284C7]">
+                    <div className="font-heading text-xs font-semibold uppercase tracking-wider text-[#0369A1]">
                       Live Waiting-Room &amp; Slot Preview
                     </div>
                     <div className="mt-0.5 text-sm font-semibold text-[#0F172A]">
@@ -194,7 +194,7 @@ export default function LandingPage() {
                 <div className="mt-4 rounded-xl border border-[#E0F0F8] bg-[#F8FAFC] p-4">
                   <div className="flex items-center justify-between text-xs font-semibold text-[#475569]">
                     <span>DST-Safe Slot Grid · General Intake</span>
-                    <span className="font-heading text-[11px] text-[#0284C7]">UTC-04:00</span>
+                    <span className="font-heading text-[11px] text-[#0369A1]">UTC-04:00</span>
                   </div>
                   <div className="mt-3 grid grid-cols-3 gap-2">
                     <div className="rounded-lg border border-[#059669] bg-[#ECFDF5] px-2.5 py-2 text-center">
@@ -209,11 +209,11 @@ export default function LandingPage() {
                       </div>
                       <div className="text-[11px] font-medium text-[#475569]">1 left</div>
                     </div>
-                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F1F5F9] px-2.5 py-2 text-center opacity-70">
-                      <div className="font-heading text-sm font-bold tabular-nums text-[#64748B]">
+                    <div className="rounded-lg border border-[#E2E8F0] bg-[#F1F5F9] px-2.5 py-2 text-center">
+                      <div className="font-heading text-sm font-bold tabular-nums text-[#475569]">
                         10:30
                       </div>
-                      <div className="text-[11px] font-medium text-[#64748B]">Full</div>
+                      <div className="text-[11px] font-medium text-[#475569]">Full</div>
                     </div>
                   </div>
                 </div>
@@ -242,7 +242,7 @@ export default function LandingPage() {
                 </p>
                 <Link
                   to="/book"
-                  className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0284C7] hover:underline"
+                  className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0369A1] hover:underline"
                 >
                   <span>Open booking wizard</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -262,7 +262,7 @@ export default function LandingPage() {
                 </p>
                 <Link
                   to="/counter"
-                  className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0284C7] hover:underline"
+                  className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0369A1] hover:underline"
                 >
                   <span>View counter deck</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -282,7 +282,7 @@ export default function LandingPage() {
                 </p>
                 <Link
                   to="/display"
-                  className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0284C7] hover:underline"
+                  className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-[#0369A1] hover:underline"
                 >
                   <span>Launch display board</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -342,7 +342,7 @@ export default function LandingPage() {
                         </span>
                       </div>
                       {branch.organisationName && (
-                        <p className="mt-1 text-xs font-medium text-[#0284C7]">
+                        <p className="mt-1 text-xs font-medium text-[#0369A1]">
                           {branch.organisationName}
                         </p>
                       )}
@@ -378,7 +378,7 @@ export default function LandingPage() {
             ) : (
               <div className="rounded-xl border border-[#E0F0F8] bg-white p-6 text-sm text-[#475569]">
                 No public branches returned yet. Ensure the API server is running and seeded, then
-                refresh or go straight to <Link to="/book" className="font-semibold text-[#0284C7] underline">Book</Link>.
+                refresh or go straight to <Link to="/book" className="font-semibold text-[#0369A1] underline">Book</Link>.
               </div>
             )}
           </div>

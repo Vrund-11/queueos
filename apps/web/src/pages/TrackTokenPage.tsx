@@ -74,7 +74,7 @@ export default function TrackTokenPage() {
         subtitle="Enter your opaque tracking token or paste your QueueOS tracking link. Zero personal data is displayed."
       >
         <section className="mx-auto max-w-lg rounded-2xl border border-[#E0F0F8] bg-white p-6 shadow-md">
-          <div className="flex items-center gap-2 text-[#0284C7]">
+          <div className="flex items-center gap-2 text-[#0369A1]">
             <ShieldCheck className="h-5 w-5" aria-hidden="true" />
             <h2 className="font-heading text-base font-bold text-[#0F172A]">
               Zero-PII Public Tracker
@@ -161,7 +161,7 @@ export default function TrackTokenPage() {
           <ErrorAlert error={statusQuery.error} onRetry={() => void statusQuery.refetch()} />
           <div className="rounded-xl border border-[#E0F0F8] bg-white p-5 text-sm text-[#475569]">
             Tokens expire after your visit closes or if the opaque link is invalid.{' '}
-            <Link to="/track" className="font-semibold text-[#0284C7] underline">
+            <Link to="/track" className="font-semibold text-[#0369A1] underline">
               Try another tracking code
             </Link>
             .
@@ -178,7 +178,7 @@ export default function TrackTokenPage() {
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E0F0F8] pb-5">
             <div>
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[#475569]">
-                <MapPin className="h-3.5 w-3.5 text-[#0284C7]" aria-hidden="true" />
+                <MapPin className="h-3.5 w-3.5 text-[#0369A1]" aria-hidden="true" />
                 <span>
                   {data.branchName} · {data.serviceName}
                 </span>
@@ -211,7 +211,7 @@ export default function TrackTokenPage() {
           <dl className="mt-6 grid gap-4 sm:grid-cols-3">
             <div className="rounded-xl border border-[#E0F0F8] bg-[#EFF7FB] p-4">
               <dt className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[#475569]">
-                <Users className="h-3.5 w-3.5 text-[#0284C7]" aria-hidden="true" />
+                <Users className="h-3.5 w-3.5 text-[#0369A1]" aria-hidden="true" />
                 <span>Ahead in Queue</span>
               </dt>
               <dd className="mt-1.5 font-heading text-3xl font-bold tabular-nums text-[#0F172A]">
@@ -221,7 +221,7 @@ export default function TrackTokenPage() {
 
             <div className="rounded-xl border border-[#E0F0F8] bg-[#EFF7FB] p-4">
               <dt className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[#475569]">
-                <Clock className="h-3.5 w-3.5 text-[#0284C7]" aria-hidden="true" />
+                <Clock className="h-3.5 w-3.5 text-[#0369A1]" aria-hidden="true" />
                 <span>Wait Time (Estimate)</span>
               </dt>
               <dd className="mt-1.5 font-heading text-xl font-bold text-[#0F172A]">
