@@ -1,0 +1,1495 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { DstAmbiguousPolicy, OrderingMode, Role } from '@queueos/contracts';
+import {
+  Building2,
+  CalendarOff,
+  Clock,
+  Layers,
+  Plus,
+  RefreshCw,
+  Save,
+  ServerCrash,
+  Sliders,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AppShell, EmptyState, ErrorAlert, SkeletonCard } from '../components/ui.js';
+import {
+  queueApi,
+  type OperatingHourEntry,
+  type QueuePolicyRecord,
+} from '../lib/api.js';
+import { useAuth } from '../lib/auth.js';
+import { formatDateTimeShort, todayIsoDate } from '../lib/format.js';
+
+export type AdminTab =
+  | 'branches'
+  | 'services'
+  | 'counters'
+  | 'schedule'
+  | 'policies'
+  | 'members'
+  | 'platform';
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+const DEFAULT_HOURS: OperatingHourEntry[] = WEEKDAYS.map((_, weekday) => ({
+  weekday,
+  isClosed: weekday === 0,
+  opensAt: weekday === 0 ? null : '09:00',
+  closesAt: weekday === 0 ? null : '17:00',
+  breakPeriods: weekday === 0 ? [] : [{ start: '13:00', end: '13:30' }],
+}));
+
+export default function AdminConsolePage({ initialTab = 'branches' }: { initialTab?: AdminTab }) {
+  const { user, activeMembership, isBootstrapping } = useAuth();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+
+  const [tab, setTab] = useState<AdminTab>(initialTab);
+  const [selectedBranchId, setSelectedBranchId] = useState(
+    activeMembership?.branchId ?? '',
+  );
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  // Branch form
+  const [branchName, setBranchName] = useState('');
+  const [branchSlug, setBranchSlug] = useState('');
+  const [branchTz, setBranchTz] = useState('America/New_York');
+  const [branchAddr, setBranchAddr] = useState('');
+
+  // Service form
+  const [svcName, setSvcName] = useState('');
+  const [svcCode, setSvcCode] = useState('');
+  const [svcPrefix, setSvcPrefix] = useState('');
+  const [svcAvgMin, setSvcAvgMin] = useState(15);
+  const [svcSlotMin, setSvcSlotMin] = useState(30);
+  const [svcCapacity, setSvcCapacity] = useState(1);
+
+  // Counter form
+  const [ctrName, setCtrName] = useState('');
+  const [ctrNum, setCtrNum] = useState(4);
+  const [ctrServiceIds, setCtrServiceIds] = useState<string[]>([]);
+
+  // Operating hours & holiday form
+  const [hoursDraft, setHoursDraft] = useState<OperatingHourEntry[]>(DEFAULT_HOURS);
+  const [holDate, setHolDate] = useState(() => todayIsoDate());
+  const [holName, setHolName] = useState('');
+  const [holFullDay, setHolFullDay] = useState(true);
+  const [holFrom, setHolFrom] = useState('12:00');
+  const [holUntil, setHolUntil] = useState('14:00');
+
+  // Policy draft
+  const [policyDraft, setPolicyDraft] = useState<QueuePolicyRecord | null>(null);
+
+  // Member form
+  const [memEmail, setMemEmail] = useState('');
+  const [memRole, setMemRole] = useState<Role>('service_agent');
+  const [memBranchId, setMemBranchId] = useState('');
+
+  // Platform org form
+  const [orgName, setOrgName] = useState('');
+  const [orgSlug, setOrgSlug] = useState('');
+  const [orgTz, setOrgTz] = useState('UTC');
+
+  const branchesQuery = useQuery({
+    queryKey: ['admin-branches'],
+    queryFn: () => queueApi.listBranches(),
+    enabled: Boolean(user),
+  });
+
+  useEffect(() => {
+    if (!selectedBranchId && branchesQuery.data && branchesQuery.data.length > 0) {
+      setSelectedBranchId(activeMembership?.branchId ?? branchesQuery.data[0]!.id);
+    }
+  }, [branchesQuery.data, selectedBranchId, activeMembership?.branchId]);
+
+  const servicesQuery = useQuery({
+    queryKey: ['admin-services'],
+    queryFn: () => queueApi.listServices(),
+    enabled: Boolean(user),
+  });
+
+  const countersQuery = useQuery({
+    queryKey: ['admin-counters', selectedBranchId],
+    queryFn: () => queueApi.listCounters(selectedBranchId || undefined),
+    enabled: Boolean(user && tab === 'counters'),
+  });
+
+  const hoursQuery = useQuery({
+    queryKey: ['admin-hours', selectedBranchId],
+    queryFn: () => queueApi.getOperatingHours(selectedBranchId),
+    enabled: Boolean(user && selectedBranchId && tab === 'schedule'),
+  });
+
+  useEffect(() => {
+    if (hoursQuery.data && hoursQuery.data.length > 0) {
+      const normalized = WEEKDAYS.map((_, wd) => {
+        const existing = hoursQuery.data.find((h) => h.weekday === wd);
+        return (
+          existing ?? {
+            weekday: wd,
+            isClosed: true,
+            opensAt: null,
+            closesAt: null,
+            breakPeriods: [],
+          }
+        );
+      });
+      setHoursDraft(normalized);
+    }
+  }, [hoursQuery.data]);
+
+  const holidaysQuery = useQuery({
+    queryKey: ['admin-holidays', selectedBranchId],
+    queryFn: () => queueApi.listHolidays(selectedBranchId || undefined),
+    enabled: Boolean(user && tab === 'schedule'),
+  });
+
+  const policiesQuery = useQuery({
+    queryKey: ['admin-policies', selectedBranchId],
+    queryFn: () => queueApi.listQueuePolicies(selectedBranchId || undefined),
+    enabled: Boolean(user && tab === 'policies'),
+  });
+
+  useEffect(() => {
+    if (policiesQuery.data && policiesQuery.data.length > 0) {
+      setPolicyDraft(policiesQuery.data[0]!);
+    } else {
+      setPolicyDraft(null);
+    }
+  }, [policiesQuery.data]);
+
+  const membersQuery = useQuery({
+    queryKey: ['admin-members'],
+    queryFn: () => queueApi.listMemberships(),
+    enabled: Boolean(user && tab === 'members'),
+  });
+
+  const platformOrgsQuery = useQuery({
+    queryKey: ['platform-orgs'],
+    queryFn: () => queueApi.listPlatformOrganisations(),
+    enabled: Boolean(user?.isPlatformAdmin && tab === 'platform'),
+  });
+
+  const dlqQuery = useQuery({
+    queryKey: ['platform-dlq'],
+    queryFn: () => queueApi.listDlqJobs(),
+    enabled: Boolean(user?.isPlatformAdmin && tab === 'platform'),
+  });
+
+  // Mutations
+  const createBranchMut = useMutation({
+    mutationFn: () =>
+      queueApi.createBranch({
+        name: branchName.trim(),
+        slug: branchSlug.trim().toLowerCase(),
+        timezone: branchTz.trim(),
+        address: branchAddr.trim() || null,
+      }),
+    onSuccess: () => {
+      setBranchName('');
+      setBranchSlug('');
+      setBranchAddr('');
+      setNotice('Branch created.');
+      void qc.invalidateQueries({ queryKey: ['admin-branches'] });
+    },
+  });
+
+  const createServiceMut = useMutation({
+    mutationFn: () =>
+      queueApi.createService({
+        name: svcName.trim(),
+        code: svcCode.trim().toUpperCase(),
+        tokenPrefix: svcPrefix.trim().toUpperCase(),
+        averageDurationMinutes: svcAvgMin,
+        slotDurationMinutes: svcSlotMin,
+        slotCapacity: svcCapacity,
+      }),
+    onSuccess: () => {
+      setSvcName('');
+      setSvcCode('');
+      setSvcPrefix('');
+      setNotice('Service created.');
+      void qc.invalidateQueries({ queryKey: ['admin-services'] });
+    },
+  });
+
+  const toggleServiceMut = useMutation({
+    mutationFn: (vars: { id: string; active: boolean }) =>
+      queueApi.updateService(vars.id, { active: vars.active }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-services'] }),
+  });
+
+  const createCounterMut = useMutation({
+    mutationFn: () =>
+      queueApi.createCounter({
+        branchId: selectedBranchId,
+        name: ctrName.trim(),
+        counterNumber: ctrNum,
+        serviceIds: ctrServiceIds,
+      }),
+    onSuccess: () => {
+      setCtrName('');
+      setCtrServiceIds([]);
+      setNotice('Counter created.');
+      void qc.invalidateQueries({ queryKey: ['admin-counters', selectedBranchId] });
+    },
+  });
+
+  const updateCounterServicesMut = useMutation({
+    mutationFn: (vars: { counterId: string; serviceIds: string[] }) =>
+      queueApi.updateCounter(vars.counterId, { serviceIds: vars.serviceIds }),
+    onSuccess: () => {
+      setNotice('Counter service bindings saved.');
+      void qc.invalidateQueries({ queryKey: ['admin-counters', selectedBranchId] });
+    },
+  });
+
+  const saveHoursMut = useMutation({
+    mutationFn: () => queueApi.putOperatingHours(selectedBranchId, hoursDraft),
+    onSuccess: () => {
+      setNotice('Operating hours saved.');
+      void qc.invalidateQueries({ queryKey: ['admin-hours', selectedBranchId] });
+    },
+  });
+
+  const createHolidayMut = useMutation({
+    mutationFn: () =>
+      queueApi.createHoliday({
+        branchId: selectedBranchId || null,
+        holidayDate: holDate,
+        name: holName.trim(),
+        isFullDay: holFullDay,
+        closedFrom: holFullDay ? null : holFrom,
+        closedUntil: holFullDay ? null : holUntil,
+      }),
+    onSuccess: () => {
+      setHolName('');
+      setNotice('Holiday added.');
+      void qc.invalidateQueries({ queryKey: ['admin-holidays', selectedBranchId] });
+    },
+  });
+
+  const deleteHolidayMut = useMutation({
+    mutationFn: (id: string) => queueApi.deleteHoliday(id),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-holidays', selectedBranchId] }),
+  });
+
+  const savePolicyMut = useMutation({
+    mutationFn: () => {
+      if (!policyDraft) throw new Error('No policy loaded');
+      return queueApi.updateQueuePolicy(policyDraft.id, {
+        orderingMode: policyDraft.orderingMode,
+        appointmentPriorityBoost: policyDraft.appointmentPriorityBoost,
+        accessibilityPriorityBoost: policyDraft.accessibilityPriorityBoost,
+        maxQueueCapacity: policyDraft.maxQueueCapacity,
+        allowPublicWalkIn: policyDraft.allowPublicWalkIn,
+        allowRequeueOnNotReady: policyDraft.allowRequeueOnNotReady,
+        maxRequeueCount: policyDraft.maxRequeueCount,
+        noShowGraceSeconds: policyDraft.noShowGraceSeconds,
+        checkinEarlyMinutes: policyDraft.checkinEarlyMinutes,
+        checkinLateGraceMinutes: policyDraft.checkinLateGraceMinutes,
+        cancelCutoffMinutes: policyDraft.cancelCutoffMinutes,
+        rescheduleCutoffMinutes: policyDraft.rescheduleCutoffMinutes,
+        dstAmbiguousPolicy: policyDraft.dstAmbiguousPolicy,
+        transferPolicyJson: policyDraft.transferPolicyJson,
+        slaTargetWaitMinutes: policyDraft.slaTargetWaitMinutes,
+      });
+    },
+    onSuccess: () => {
+      setNotice('Queue policy saved and rule version incremented for new sessions.');
+      void qc.invalidateQueries({ queryKey: ['admin-policies', selectedBranchId] });
+    },
+  });
+
+  const addMemberMut = useMutation({
+    mutationFn: () =>
+      queueApi.createMembership({
+        email: memEmail.trim(),
+        role: memRole,
+        branchId: memBranchId || null,
+      }),
+    onSuccess: () => {
+      setMemEmail('');
+      setNotice('Membership updated.');
+      void qc.invalidateQueries({ queryKey: ['admin-members'] });
+    },
+  });
+
+  const revokeMemberMut = useMutation({
+    mutationFn: (vars: { id: string; status: 'active' | 'revoked' }) =>
+      queueApi.updateMembership(vars.id, { status: vars.status }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-members'] }),
+  });
+
+  const createOrgMut = useMutation({
+    mutationFn: () =>
+      queueApi.createPlatformOrganisation({
+        name: orgName.trim(),
+        slug: orgSlug.trim().toLowerCase(),
+        timezone: orgTz.trim(),
+      }),
+    onSuccess: () => {
+      setOrgName('');
+      setOrgSlug('');
+      setNotice('Tenant organisation created.');
+      void qc.invalidateQueries({ queryKey: ['platform-orgs'] });
+    },
+  });
+
+  const retryDlqMut = useMutation({
+    mutationFn: (jobId: string) => queueApi.retryDlqJob(jobId),
+    onSuccess: () => {
+      setNotice('DLQ job re-queued for processing.');
+      void qc.invalidateQueries({ queryKey: ['platform-dlq'] });
+    },
+  });
+
+  if (!isBootstrapping && !user) {
+    return (
+      <AppShell title="Operations & Admin Console">
+        <EmptyState
+          title="Admin authentication required"
+          description="Sign in as a branch manager, organisation admin, or platform admin to configure branches, services, schedules, and DST policies."
+          action={
+            <Link
+              to="/login"
+              className="inline-flex min-h-11 items-center rounded-lg bg-[#059669] px-5 py-2 text-sm font-semibold text-black"
+            >
+              Sign In
+            </Link>
+          }
+        />
+      </AppShell>
+    );
+  }
+
+  const tabs: Array<{ id: AdminTab; label: string; icon: typeof Building2; path: string }> = [
+    { id: 'branches', label: 'Branches', icon: Building2, path: '/admin/branches' },
+    { id: 'services', label: 'Services', icon: Layers, path: '/admin/services' },
+    { id: 'counters', label: 'Counters', icon: Sliders, path: '/admin/counters' },
+    { id: 'schedule', label: 'Hours & Holidays', icon: Clock, path: '/admin/schedule' },
+    { id: 'policies', label: 'Rules & DST', icon: CalendarOff, path: '/admin/policies' },
+    { id: 'members', label: 'Staff Roles', icon: Users, path: '/admin/members' },
+    ...(user?.isPlatformAdmin
+      ? [{ id: 'platform' as const, label: 'Platform & DLQ', icon: ServerCrash, path: '/platform/dlq' }]
+      : []),
+  ];
+
+  const activeError =
+    createBranchMut.error ??
+    createServiceMut.error ??
+    createCounterMut.error ??
+    updateCounterServicesMut.error ??
+    saveHoursMut.error ??
+    createHolidayMut.error ??
+    savePolicyMut.error ??
+    addMemberMut.error ??
+    createOrgMut.error ??
+    retryDlqMut.error;
+
+  return (
+    <AppShell
+      title="Manager & Admin Console"
+      subtitle="Configure multi-branch timezones, services, counter bindings, operating hours, holidays, and DST queue rules."
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Scope branch"
+            value={selectedBranchId}
+            onChange={(e) => setSelectedBranchId(e.target.value)}
+            className="min-h-11 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm font-medium text-[#0F172A]"
+          >
+            {(branchesQuery.data ?? []).map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} ({b.timezone})
+              </option>
+            ))}
+          </select>
+          <Link
+            to="/analytics"
+            className="inline-flex min-h-11 items-center rounded-lg border-2 border-[#0284C7] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#EFF7FB]"
+          >
+            View Analytics
+          </Link>
+        </div>
+      }
+    >
+      {/* Navigation Tabs */}
+      <nav aria-label="Admin sections" className="mb-6 flex flex-wrap gap-2">
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setTab(t.id);
+                setNotice(null);
+                navigate(t.path, { replace: true });
+              }}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+                active
+                  ? 'bg-[#0F172A] text-white'
+                  : 'border border-[#E0F0F8] bg-white text-[#0F172A] hover:bg-[#EFF7FB]'
+              }`}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {notice && (
+        <div
+          role="status"
+          className="mb-6 rounded-xl border border-[#059669]/40 bg-[#ECFDF5] px-4 py-3 text-sm font-semibold text-[#064E3B]"
+        >
+          {notice}
+        </div>
+      )}
+
+      {activeError !== null && <ErrorAlert error={activeError} className="mb-6" />}
+
+      {/* BRANCHES */}
+      {tab === 'branches' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-7">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">
+              Organisation Branches
+            </h2>
+            {branchesQuery.isLoading ? (
+              <SkeletonCard lines={3} />
+            ) : (
+              <div className="mt-4 space-y-3">
+                {(branchesQuery.data ?? []).map((b) => (
+                  <div
+                    key={b.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E0F0F8] bg-[#F8FAFC] p-4"
+                  >
+                    <div>
+                      <div className="font-heading text-sm font-bold text-[#0F172A]">
+                        {b.name} <span className="text-xs text-[#475569]">({b.slug})</span>
+                      </div>
+                      <div className="mt-1 font-heading text-xs text-[#0284C7]">{b.timezone}</div>
+                      {b.address && <div className="mt-0.5 text-xs text-[#475569]">{b.address}</div>}
+                    </div>
+                    <span className="rounded-full bg-[#ECFDF5] px-2.5 py-0.5 text-xs font-semibold text-[#065F46]">
+                      {b.status ?? 'active'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-5">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">Add Branch</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                createBranchMut.mutate();
+              }}
+              className="mt-4 space-y-3"
+            >
+              <div>
+                <label htmlFor="br-name" className="block text-xs font-semibold text-[#475569]">
+                  Branch Name
+                </label>
+                <input
+                  id="br-name"
+                  type="text"
+                  required
+                  value={branchName}
+                  onChange={(e) => setBranchName(e.target.value)}
+                  placeholder="Downtown Wing"
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="br-slug" className="block text-xs font-semibold text-[#475569]">
+                  Slug (lowercase)
+                </label>
+                <input
+                  id="br-slug"
+                  type="text"
+                  required
+                  pattern="^[a-z0-9-]+$"
+                  value={branchSlug}
+                  onChange={(e) => setBranchSlug(e.target.value)}
+                  placeholder="downtown-wing"
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-heading text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="br-tz" className="block text-xs font-semibold text-[#475569]">
+                  IANA Timezone
+                </label>
+                <input
+                  id="br-tz"
+                  type="text"
+                  required
+                  value={branchTz}
+                  onChange={(e) => setBranchTz(e.target.value)}
+                  placeholder="America/New_York"
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-heading text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="br-addr" className="block text-xs font-semibold text-[#475569]">
+                  Address (optional)
+                </label>
+                <input
+                  id="br-addr"
+                  type="text"
+                  value={branchAddr}
+                  onChange={(e) => setBranchAddr(e.target.value)}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={createBranchMut.isPending}
+                className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black hover:opacity-90"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Create Branch</span>
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* SERVICES */}
+      {tab === 'services' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-7">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">Service Catalog</h2>
+            {servicesQuery.isLoading ? (
+              <SkeletonCard lines={3} />
+            ) : (
+              <div className="mt-4 space-y-3">
+                {(servicesQuery.data ?? []).map((svc) => (
+                  <div
+                    key={svc.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E0F0F8] bg-[#F8FAFC] p-4"
+                  >
+                    <div>
+                      <div className="font-heading text-sm font-bold text-[#0F172A]">
+                        {svc.name}{' '}
+                        <span className="rounded bg-[#EFF7FB] px-1.5 py-0.5 text-xs text-[#0284C7]">
+                          {svc.code} · {svc.tokenPrefix}-###
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-[#475569]">
+                        Slot: {svc.slotDurationMinutes}m · Avg service: {svc.averageDurationMinutes}m ·
+                        Capacity/slot: {svc.slotCapacity}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        toggleServiceMut.mutate({ id: svc.id, active: svc.active === false })
+                      }
+                      className={`min-h-10 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                        svc.active !== false
+                          ? 'bg-[#ECFDF5] text-[#065F46]'
+                          : 'bg-[#F1F5F9] text-[#475569]'
+                      }`}
+                    >
+                      {svc.active !== false ? 'Active' : 'Inactive'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-5">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">Create Service</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                createServiceMut.mutate();
+              }}
+              className="mt-4 space-y-3"
+            >
+              <div>
+                <label htmlFor="svc-name" className="block text-xs font-semibold text-[#475569]">
+                  Name
+                </label>
+                <input
+                  id="svc-name"
+                  type="text"
+                  required
+                  value={svcName}
+                  onChange={(e) => setSvcName(e.target.value)}
+                  placeholder="Pharmacy Pickup"
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="svc-code" className="block text-xs font-semibold text-[#475569]">
+                    Code (2-12)
+                  </label>
+                  <input
+                    id="svc-code"
+                    type="text"
+                    required
+                    value={svcCode}
+                    onChange={(e) => setSvcCode(e.target.value)}
+                    placeholder="PHARM"
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-heading text-sm uppercase"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="svc-prefix" className="block text-xs font-semibold text-[#475569]">
+                    Token Prefix
+                  </label>
+                  <input
+                    id="svc-prefix"
+                    type="text"
+                    required
+                    maxLength={4}
+                    value={svcPrefix}
+                    onChange={(e) => setSvcPrefix(e.target.value)}
+                    placeholder="P"
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-heading text-sm uppercase"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label htmlFor="svc-avg" className="block text-xs font-semibold text-[#475569]">
+                    Avg (min)
+                  </label>
+                  <input
+                    id="svc-avg"
+                    type="number"
+                    min={1}
+                    value={svcAvgMin}
+                    onChange={(e) => setSvcAvgMin(Number(e.target.value))}
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 font-heading text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="svc-slot" className="block text-xs font-semibold text-[#475569]">
+                    Slot (min)
+                  </label>
+                  <input
+                    id="svc-slot"
+                    type="number"
+                    min={5}
+                    value={svcSlotMin}
+                    onChange={(e) => setSvcSlotMin(Number(e.target.value))}
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 font-heading text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="svc-cap" className="block text-xs font-semibold text-[#475569]">
+                    Slot Cap
+                  </label>
+                  <input
+                    id="svc-cap"
+                    type="number"
+                    min={1}
+                    value={svcCapacity}
+                    onChange={(e) => setSvcCapacity(Number(e.target.value))}
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 font-heading text-sm"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={createServiceMut.isPending}
+                className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black hover:opacity-90"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Create Service</span>
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* COUNTERS & BINDINGS */}
+      {tab === 'counters' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-7">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">
+              Counters &amp; Service Matrix
+            </h2>
+            {countersQuery.isLoading ? (
+              <SkeletonCard lines={3} />
+            ) : (
+              <div className="mt-4 space-y-4">
+                {(countersQuery.data ?? []).map((ctr) => {
+                  const currentIds =
+                    ctr.serviceIds ?? ctr.services?.map((s) => s.id) ?? [];
+                  return (
+                    <div
+                      key={ctr.id}
+                      className="rounded-xl border border-[#E0F0F8] bg-[#F8FAFC] p-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="font-heading text-sm font-bold text-[#0F172A]">
+                          {ctr.name} (#{ctr.counterNumber})
+                        </div>
+                        <span className="font-heading text-xs uppercase text-[#0284C7]">
+                          {ctr.status}
+                        </span>
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {(servicesQuery.data ?? []).map((svc) => {
+                          const checked = currentIds.includes(svc.id);
+                          return (
+                            <label
+                              key={svc.id}
+                              className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-[#E0F0F8] bg-white px-3 py-1 text-xs font-medium"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? [...currentIds, svc.id]
+                                    : currentIds.filter((id) => id !== svc.id);
+                                  updateCounterServicesMut.mutate({
+                                    counterId: ctr.id,
+                                    serviceIds: next,
+                                  });
+                                }}
+                                className="h-4 w-4 accent-[#0284C7]"
+                              />
+                              <span>{svc.code}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-5">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">Add Counter</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                createCounterMut.mutate();
+              }}
+              className="mt-4 space-y-3"
+            >
+              <div>
+                <label htmlFor="ctr-name" className="block text-xs font-semibold text-[#475569]">
+                  Counter Name
+                </label>
+                <input
+                  id="ctr-name"
+                  type="text"
+                  required
+                  value={ctrName}
+                  onChange={(e) => setCtrName(e.target.value)}
+                  placeholder="Counter 4"
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="ctr-num" className="block text-xs font-semibold text-[#475569]">
+                  Counter Number
+                </label>
+                <input
+                  id="ctr-num"
+                  type="number"
+                  min={1}
+                  required
+                  value={ctrNum}
+                  onChange={(e) => setCtrNum(Number(e.target.value))}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-heading text-sm"
+                />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-[#475569]">Bound Services</div>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {(servicesQuery.data ?? []).map((s) => (
+                    <label
+                      key={s.id}
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#E0F0F8] px-2.5 py-1 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={ctrServiceIds.includes(s.id)}
+                        onChange={(e) =>
+                          setCtrServiceIds((prev) =>
+                            e.target.checked
+                              ? [...prev, s.id]
+                              : prev.filter((id) => id !== s.id),
+                          )
+                        }
+                        className="h-4 w-4 accent-[#0284C7]"
+                      />
+                      <span>{s.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={!selectedBranchId || createCounterMut.isPending}
+                className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black hover:opacity-90"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Create Counter</span>
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* SCHEDULE: OPERATING HOURS & HOLIDAYS */}
+      {tab === 'schedule' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-7">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-heading text-base font-bold text-[#0F172A]">
+                Weekly Operating Hours
+              </h2>
+              <button
+                type="button"
+                disabled={!selectedBranchId || saveHoursMut.isPending}
+                onClick={() => saveHoursMut.mutate()}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-[#059669] px-4 py-1.5 text-xs font-semibold text-black hover:opacity-90"
+              >
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{saveHoursMut.isPending ? 'Saving...' : 'Save Hours'}</span>
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2.5">
+              {hoursDraft.map((entry, idx) => (
+                <div
+                  key={entry.weekday}
+                  className="grid items-center gap-2 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] p-3 sm:grid-cols-12"
+                >
+                  <div className="font-heading text-xs font-bold text-[#0F172A] sm:col-span-3">
+                    {WEEKDAYS[entry.weekday]}
+                  </div>
+                  <label className="flex items-center gap-2 text-xs sm:col-span-3">
+                    <input
+                      type="checkbox"
+                      checked={entry.isClosed}
+                      onChange={(e) => {
+                        const closed = e.target.checked;
+                        setHoursDraft((prev) =>
+                          prev.map((row, i) =>
+                            i === idx
+                              ? {
+                                  ...row,
+                                  isClosed: closed,
+                                  opensAt: closed ? null : (row.opensAt ?? '09:00'),
+                                  closesAt: closed ? null : (row.closesAt ?? '17:00'),
+                                }
+                              : row,
+                          ),
+                        );
+                      }}
+                      className="h-4 w-4 accent-[#0284C7]"
+                    />
+                    <span>Closed</span>
+                  </label>
+                  <div className="flex items-center gap-2 sm:col-span-6">
+                    <input
+                      aria-label={`${WEEKDAYS[entry.weekday]} opens at`}
+                      type="time"
+                      disabled={entry.isClosed}
+                      value={(entry.opensAt ?? '09:00').slice(0, 5)}
+                      onChange={(e) =>
+                        setHoursDraft((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, opensAt: e.target.value } : row,
+                          ),
+                        )
+                      }
+                      className="min-h-10 rounded border border-[#CBD5E1] bg-white px-2 py-1 font-heading text-xs disabled:opacity-40"
+                    />
+                    <span className="text-xs text-[#475569]">to</span>
+                    <input
+                      aria-label={`${WEEKDAYS[entry.weekday]} closes at`}
+                      type="time"
+                      disabled={entry.isClosed}
+                      value={(entry.closesAt ?? '17:00').slice(0, 5)}
+                      onChange={(e) =>
+                        setHoursDraft((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, closesAt: e.target.value } : row,
+                          ),
+                        )
+                      }
+                      className="min-h-10 rounded border border-[#CBD5E1] bg-white px-2 py-1 font-heading text-xs disabled:opacity-40"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-5">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">Holiday Overrides</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                createHolidayMut.mutate();
+              }}
+              className="mt-4 space-y-3 border-b border-[#E0F0F8] pb-5"
+            >
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="hol-date" className="block text-xs font-semibold text-[#475569]">
+                    Date
+                  </label>
+                  <input
+                    id="hol-date"
+                    type="date"
+                    required
+                    value={holDate}
+                    onChange={(e) => setHolDate(e.target.value)}
+                    className="mt-1 min-h-10 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 font-heading text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="hol-name" className="block text-xs font-semibold text-[#475569]">
+                    Holiday Name
+                  </label>
+                  <input
+                    id="hol-name"
+                    type="text"
+                    required
+                    value={holName}
+                    onChange={(e) => setHolName(e.target.value)}
+                    placeholder="Clinic Maintenance"
+                    className="mt-1 min-h-10 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={holFullDay}
+                  onChange={(e) => setHolFullDay(e.target.checked)}
+                  className="h-4 w-4 accent-[#0284C7]"
+                />
+                <span>Full-day closure</span>
+              </label>
+
+              {!holFullDay && (
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    aria-label="Closed from"
+                    type="time"
+                    value={holFrom}
+                    onChange={(e) => setHolFrom(e.target.value)}
+                    className="min-h-10 rounded border border-[#CBD5E1] px-2 font-heading text-xs"
+                  />
+                  <input
+                    aria-label="Closed until"
+                    type="time"
+                    value={holUntil}
+                    onChange={(e) => setHolUntil(e.target.value)}
+                    className="min-h-10 rounded border border-[#CBD5E1] px-2 font-heading text-xs"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={createHolidayMut.isPending}
+                className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-[#0284C7] px-3 py-1.5 text-xs font-semibold text-black"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Add Holiday</span>
+              </button>
+            </form>
+
+            <ul className="mt-4 space-y-2">
+              {(holidaysQuery.data ?? []).map((h) => (
+                <li
+                  key={h.id}
+                  className="flex items-center justify-between rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] px-3 py-2 text-xs"
+                >
+                  <div>
+                    <div className="font-semibold text-[#0F172A]">{h.name}</div>
+                    <div className="font-heading text-[#475569]">
+                      {h.holidayDate} ·{' '}
+                      {h.isFullDay ? 'Full Day' : `${h.closedFrom}–${h.closedUntil}`}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete holiday ${h.name}`}
+                    onClick={() => deleteHolidayMut.mutate(h.id)}
+                    className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg text-[#991B1B] hover:bg-[#FEE2E2]"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </div>
+      )}
+
+      {/* QUEUE POLICIES & DST OVERRIDES */}
+      {tab === 'policies' && (
+        <section className="rounded-xl border border-[#E0F0F8] bg-white p-6">
+          {policiesQuery.isLoading ? (
+            <SkeletonCard lines={4} />
+          ) : !policyDraft ? (
+            <EmptyState
+              title="No policy record found for this branch"
+              description="Select a seeded or active branch to edit queue ordering, grace timers, cutoffs, and DST ambiguous-hour policy."
+            />
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                savePolicyMut.mutate();
+              }}
+              className="space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E0F0F8] pb-4">
+                <div>
+                  <h2 className="font-heading text-lg font-bold text-[#0F172A]">
+                    Queue Policy &amp; DST Overrides · Rule v{policyDraft.ruleVersion}
+                  </h2>
+                  <p className="text-xs text-[#475569]">
+                    Saving updates increments rule_version for newly created queue sessions.
+                  </p>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savePolicyMut.isPending}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-[#059669] px-5 py-2 text-sm font-semibold text-black hover:opacity-90"
+                >
+                  <Save className="h-4 w-4" aria-hidden="true" />
+                  <span>{savePolicyMut.isPending ? 'Saving...' : 'Save Policy'}</span>
+                </button>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label htmlFor="pol-order" className="block text-xs font-semibold text-[#475569]">
+                    Ordering Mode
+                  </label>
+                  <select
+                    id="pol-order"
+                    value={policyDraft.orderingMode}
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        orderingMode: e.target.value as OrderingMode,
+                      })
+                    }
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="fifo">FIFO</option>
+                    <option value="appointment_priority">Appointment Priority</option>
+                    <option value="weighted_priority">Weighted Priority</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="pol-dst" className="block text-xs font-semibold text-[#475569]">
+                    DST Ambiguous Hour Policy
+                  </label>
+                  <select
+                    id="pol-dst"
+                    value={policyDraft.dstAmbiguousPolicy}
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        dstAmbiguousPolicy: e.target.value as DstAmbiguousPolicy,
+                      })
+                    }
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="first_occurrence_only">First Occurrence Only</option>
+                    <option value="exclude_ambiguous">Exclude Ambiguous Hour</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="pol-sla" className="block text-xs font-semibold text-[#475569]">
+                    SLA Target Wait (minutes)
+                  </label>
+                  <input
+                    id="pol-sla"
+                    type="number"
+                    min={1}
+                    value={policyDraft.slaTargetWaitMinutes}
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        slaTargetWaitMinutes: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-heading text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="pol-grace" className="block text-xs font-semibold text-[#475569]">
+                    No-Show Grace (seconds)
+                  </label>
+                  <input
+                    id="pol-grace"
+                    type="number"
+                    min={0}
+                    value={policyDraft.noShowGraceSeconds}
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        noShowGraceSeconds: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-heading text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="pol-appt-boost" className="block text-xs font-semibold text-[#475569]">
+                    Appointment Boost
+                  </label>
+                  <input
+                    id="pol-appt-boost"
+                    type="number"
+                    min={0}
+                    value={policyDraft.appointmentPriorityBoost}
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        appointmentPriorityBoost: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-heading text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="pol-acc-boost" className="block text-xs font-semibold text-[#475569]">
+                    Accessibility Boost
+                  </label>
+                  <input
+                    id="pol-acc-boost"
+                    type="number"
+                    min={0}
+                    value={policyDraft.accessibilityPriorityBoost}
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        accessibilityPriorityBoost: Number(e.target.value),
+                      })
+                    }
+                    className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-heading text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <label className="flex min-h-11 items-center gap-2 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] px-3 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={policyDraft.allowPublicWalkIn}
+                    onChange={(e) =>
+                      setPolicyDraft({ ...policyDraft, allowPublicWalkIn: e.target.checked })
+                    }
+                    className="h-4 w-4 accent-[#0284C7]"
+                  />
+                  <span>Allow Public Walk-In</span>
+                </label>
+
+                <label className="flex min-h-11 items-center gap-2 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] px-3 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={policyDraft.allowRequeueOnNotReady}
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        allowRequeueOnNotReady: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 accent-[#0284C7]"
+                  />
+                  <span>Allow Requeue</span>
+                </label>
+
+                <label className="flex min-h-11 items-center gap-2 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] px-3 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={policyDraft.transferPolicyJson.allowCrossService}
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        transferPolicyJson: {
+                          ...policyDraft.transferPolicyJson,
+                          allowCrossService: e.target.checked,
+                        },
+                      })
+                    }
+                    className="h-4 w-4 accent-[#0284C7]"
+                  />
+                  <span>Cross-Service Transfer</span>
+                </label>
+
+                <label className="flex min-h-11 items-center gap-2 rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] px-3 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={policyDraft.transferPolicyJson.preservePriority}
+                    onChange={(e) =>
+                      setPolicyDraft({
+                        ...policyDraft,
+                        transferPolicyJson: {
+                          ...policyDraft.transferPolicyJson,
+                          preservePriority: e.target.checked,
+                        },
+                      })
+                    }
+                    className="h-4 w-4 accent-[#0284C7]"
+                  />
+                  <span>Preserve Priority on Transfer</span>
+                </label>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* STAFF MEMBERSHIPS */}
+      {tab === 'members' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-7">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">Staff Memberships</h2>
+            {membersQuery.isLoading ? (
+              <SkeletonCard lines={3} />
+            ) : (
+              <div className="mt-4 space-y-2.5">
+                {(membersQuery.data ?? []).map((m) => (
+                  <div
+                    key={m.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E0F0F8] bg-[#F8FAFC] p-3.5 text-xs"
+                  >
+                    <div>
+                      <div className="font-semibold text-[#0F172A]">
+                        {m.fullName ?? m.email ?? m.userId}
+                      </div>
+                      <div className="font-heading text-[#0284C7]">
+                        {m.role} · {m.status}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        revokeMemberMut.mutate({
+                          id: m.id,
+                          status: m.status === 'active' ? 'revoked' : 'active',
+                        })
+                      }
+                      className="min-h-9 rounded-lg border border-[#E0F0F8] bg-white px-3 py-1 font-semibold text-[#0F172A]"
+                    >
+                      {m.status === 'active' ? 'Revoke' : 'Restore'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-5">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">Assign Role</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                addMemberMut.mutate();
+              }}
+              className="mt-4 space-y-3"
+            >
+              <div>
+                <label htmlFor="mem-email" className="block text-xs font-semibold text-[#475569]">
+                  Staff Email
+                </label>
+                <input
+                  id="mem-email"
+                  type="email"
+                  required
+                  value={memEmail}
+                  onChange={(e) => setMemEmail(e.target.value)}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="mem-role" className="block text-xs font-semibold text-[#475569]">
+                  Role
+                </label>
+                <select
+                  id="mem-role"
+                  value={memRole}
+                  onChange={(e) => setMemRole(e.target.value as Role)}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
+                >
+                  <option value="receptionist">Receptionist</option>
+                  <option value="service_agent">Service Agent</option>
+                  <option value="branch_manager">Branch Manager</option>
+                  <option value="org_admin">Organisation Admin</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="mem-branch" className="block text-xs font-semibold text-[#475569]">
+                  Branch Scope (optional)
+                </label>
+                <select
+                  id="mem-branch"
+                  value={memBranchId}
+                  onChange={(e) => setMemBranchId(e.target.value)}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
+                >
+                  <option value="">Organisation-wide</option>
+                  {(branchesQuery.data ?? []).map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={addMemberMut.isPending}
+                className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-[#059669] px-4 py-2 text-sm font-semibold text-black hover:opacity-90"
+              >
+                Assign Staff Member
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* PLATFORM ADMIN & DLQ */}
+      {tab === 'platform' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-6">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">
+              Tenant Organisations
+            </h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                createOrgMut.mutate();
+              }}
+              className="mt-4 grid gap-2 border-b border-[#E0F0F8] pb-4 sm:grid-cols-4"
+            >
+              <input
+                aria-label="Organisation name"
+                type="text"
+                required
+                value={orgName}
+                onChange={(e) => setOrgName(e.target.value)}
+                placeholder="Name"
+                className="min-h-10 rounded-lg border border-[#CBD5E1] px-2.5 text-xs"
+              />
+              <input
+                aria-label="Organisation slug"
+                type="text"
+                required
+                value={orgSlug}
+                onChange={(e) => setOrgSlug(e.target.value)}
+                placeholder="slug"
+                className="min-h-10 rounded-lg border border-[#CBD5E1] px-2.5 font-heading text-xs"
+              />
+              <input
+                aria-label="Organisation timezone"
+                type="text"
+                required
+                value={orgTz}
+                onChange={(e) => setOrgTz(e.target.value)}
+                placeholder="UTC"
+                className="min-h-10 rounded-lg border border-[#CBD5E1] px-2.5 font-heading text-xs"
+              />
+              <button
+                type="submit"
+                className="min-h-10 rounded-lg bg-[#059669] px-3 text-xs font-semibold text-black"
+              >
+                Create Org
+              </button>
+            </form>
+
+            <div className="mt-4 space-y-2">
+              {(platformOrgsQuery.data ?? []).map((o) => (
+                <div
+                  key={o.id}
+                  className="flex items-center justify-between rounded-lg border border-[#E0F0F8] bg-[#F8FAFC] p-3 text-xs"
+                >
+                  <div>
+                    <div className="font-semibold text-[#0F172A]">{o.name}</div>
+                    <div className="font-heading text-[#475569]">
+                      {o.slug} · {o.timezone}
+                    </div>
+                  </div>
+                  <span className="rounded bg-[#ECFDF5] px-2 py-0.5 font-semibold text-[#065F46]">
+                    {o.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-[#E0F0F8] bg-white p-6 lg:col-span-6">
+            <h2 className="font-heading text-base font-bold text-[#0F172A]">
+              Dead-Letter Queue (DLQ)
+            </h2>
+            <div className="mt-4 space-y-2.5">
+              {(dlqQuery.data ?? []).length === 0 ? (
+                <p className="text-sm text-[#475569]">No failed background jobs in DLQ.</p>
+              ) : (
+                dlqQuery.data!.map((job) => (
+                  <div
+                    key={job.id}
+                    className="rounded-lg border border-[#DC2626]/30 bg-[#FEF2F2] p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-heading font-bold text-[#0F172A]">
+                        {job.queue} · #{job.jobId}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => retryDlqMut.mutate(job.jobId)}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-white px-2.5 py-1 font-semibold text-[#0F172A] ring-1 ring-[#DC2626]/40"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Retry</span>
+                      </button>
+                    </div>
+                    <p className="mt-1 text-[#991B1B]">{job.lastError}</p>
+                    <div className="mt-1 font-heading text-[11px] text-[#475569]">
+                      Attempts: {job.attempts} · {formatDateTimeShort(job.failedAt)}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+    </AppShell>
+  );
+}
