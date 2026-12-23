@@ -99,6 +99,7 @@ jobs:
           E2E_FULL: "1"
           E2E_SKIP_WEBSERVER: "1"
           E2E_BASE_URL: http://127.0.0.1:5173
+          LOG_LEVEL: info
         run: |
           node apps/api/dist/server.js > /tmp/api.log 2>&1 &
           API_PID=$!

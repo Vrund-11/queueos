@@ -61,25 +61,37 @@ test.describe('QueueOS Live Full-Stack E2E Workflow', () => {
     await expect(page.getByText('General Intake').first()).toBeVisible({ timeout: 10_000 });
 
     // 3. Staff sign-in -> Reception check -> Counter desk Call Next / Start Serving / Complete -> Analytics
+    const authLogs: string[] = [];
+    page.on('response', (res) => {
+      if (res.url().includes('/api/v1/auth/')) {
+        authLogs.push(`${res.request().method()} ${new URL(res.url()).pathname} -> ${res.status()}`);
+      }
+    });
+
     await page.goto(`${baseURL}/login`, { waitUntil: 'domcontentloaded' });
     await page.getByLabel(/email/i).fill('admin@sunrise-demo.queueos.local');
     await page.getByLabel(/password/i).fill(process.env.SEED_DEMO_PASSWORD || 'QueueDev123!');
     await page.getByRole('button', { name: /sign in/i }).click();
     await page.waitForURL((url) => !url.pathname.startsWith('/login'));
 
-    await page.goto(`${baseURL}/reception`, { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('[aria-label="Today\'s queue sessions"]')).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Reception' }).click();
+    await page.waitForURL(/\/reception/);
+    await expect(
+      page.locator('[aria-label="Today\'s queue sessions"]'),
+      `Reception missing sessions; auth=[${authLogs.join(', ')}] body=${await page.evaluate(() => document.body.innerText.slice(0, 300))}`,
+    ).toBeVisible({ timeout: 10_000 });
 
-    // Mobile responsive check on Reception & Desk too
+    // Mobile responsive check on Desk too
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Counter' }).click();
+    await page.waitForURL(/\/counter/);
+    await expect(page.getByRole('heading', { name: /Active Dispatch Deck/i })).toBeVisible({ timeout: 10_000 });
     await page.setViewportSize({ width: 375, height: 800 });
-    await page.goto(`${baseURL}/desk`, { waitUntil: 'domcontentloaded' });
     const mobileOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     expect(mobileOverflow).toBeLessThanOrEqual(4);
 
     await page.setViewportSize({ width: 1280, height: 800 });
-    await expect(page.getByRole('heading', { name: /Active Dispatch Deck/i })).toBeVisible({ timeout: 10_000 });
     const openBtn = page.getByRole('button', { name: 'Open', exact: true });
     if (await openBtn.isEnabled()) {
       await openBtn.click();
@@ -96,7 +108,7 @@ test.describe('QueueOS Live Full-Stack E2E Workflow', () => {
     await expect(completeBtn).toBeVisible({ timeout: 10_000 });
     await completeBtn.click();
 
-    await page.goto(`${baseURL}/analytics`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Analytics' }).click();
     await expect(page.getByRole('heading', { name: /Branch & Queue Analytics/i })).toBeVisible({ timeout: 10_000 });
 
     expect(errors).toEqual([]);
